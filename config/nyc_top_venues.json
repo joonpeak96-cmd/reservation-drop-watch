@@ -29,6 +29,43 @@
       "aliases": ["the eighty six", "eighty six", "the 86", "86 bedford"]
     },
     {
+      "venue_id": "the-corner-store",
+      "name": "The Corner Store",
+      "neighborhood": "SoHo",
+      "platform": "doordash",
+      "slug": "the-corner-store",
+      "booking_url": "https://www.thecornerstoresoho.com/",
+      "rule_type": "rolling_days",
+      "days_in_advance": 14,
+      "release_hour": 10,
+      "release_minute": 0,
+      "aliases": ["the corner store", "corner store soho"]
+    },
+    {
+      "venue_id": "via-carota",
+      "name": "Via Carota",
+      "neighborhood": "West Village",
+      "platform": "resy",
+      "slug": "via-carota",
+      "rule_type": "rolling_days",
+      "days_in_advance": 30,
+      "release_hour": 10,
+      "release_minute": 0,
+      "aliases": ["via carota"]
+    },
+    {
+      "venue_id": "san-sabino",
+      "name": "San Sabino",
+      "neighborhood": "West Village",
+      "platform": "opentable",
+      "slug": "san-sabino-new-york",
+      "rule_type": "rolling_days",
+      "days_in_advance": 30,
+      "release_hour": 9,
+      "release_minute": 0,
+      "aliases": ["san sabino"]
+    },
+    {
       "venue_id": "torrisi",
       "name": "Torrisi",
       "neighborhood": "Nolita",

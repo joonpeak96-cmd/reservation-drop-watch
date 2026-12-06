@@ -25,16 +25,17 @@ class VenueRulesTests(unittest.TestCase):
         self.by_id = {v.venue_id: v for v in self.venues}
 
     def test_configured_nyc_venues_and_platforms(self) -> None:
-        self.assertEqual(len(self.venues), 11)
+        self.assertEqual(len(self.venues), 14)
         resy = [v for v in self.venues if v.platform == "resy"]
         tock = [v for v in self.venues if v.platform == "tock"]
         opentable = [v for v in self.venues if v.platform == "opentable"]
         doordash = [v for v in self.venues if v.platform == "doordash"]
-        self.assertEqual(len(resy), 8)
+        self.assertEqual(len(resy), 9)
         self.assertEqual(len(tock), 1)
-        self.assertEqual(len(opentable), 1)
-        self.assertEqual(len(doordash), 1)
-        self.assertIn("the-eighty-six", self.by_id)
+        self.assertEqual(len(opentable), 2)
+        self.assertEqual(len(doordash), 2)
+        for added in ("the-eighty-six", "the-corner-store", "via-carota", "san-sabino"):
+            self.assertIn(added, self.by_id)
         for removed in ("monkey-bar", "carbone", "tatiana", "per-se"):
             self.assertNotIn(removed, self.by_id)
 
@@ -103,12 +104,12 @@ class RollingWatchAndReminderTests(unittest.TestCase):
             latest_time="21:30",
             now_utc=day1,
         )
-        # 32 dates (today + 31 days) * 11 venues = 352 watches
-        self.assertEqual(summary1["upserted"], 32 * 11)
-        self.assertEqual(summary1["total_active"], 32 * 11)
+        # 32 dates (today + 31 days) * 14 venues = 448 watches
+        self.assertEqual(summary1["upserted"], 32 * 14)
+        self.assertEqual(summary1["total_active"], 32 * 14)
         self.assertEqual(summary1["pruned"], 0)
 
-        # Advance 3 days -> 3 * 11 = 33 past watches pruned
+        # Advance 3 days -> 3 * 14 = 42 past watches pruned
         day4 = datetime(2026, 7, 4, 14, 0, tzinfo=timezone.utc)
         summary2 = self.store.sync_rolling_watches(
             venues=self.venues,
@@ -118,8 +119,8 @@ class RollingWatchAndReminderTests(unittest.TestCase):
             latest_time="21:30",
             now_utc=day4,
         )
-        self.assertEqual(summary2["pruned"], 3 * 11)
-        self.assertEqual(summary2["total_active"], 32 * 11)
+        self.assertEqual(summary2["pruned"], 3 * 14)
+        self.assertEqual(summary2["total_active"], 32 * 14)
 
     def test_staged_reminders_with_cron_jitter_grace_and_dedup(self) -> None:
         base_et = datetime(2026, 7, 4, 8, 43, 0, tzinfo=NY_TZ)
@@ -139,10 +140,10 @@ class RollingWatchAndReminderTests(unittest.TestCase):
             now_utc=base_utc,
         )
         venue_ids_due = {r.watch.venue_id for r in due}
-        # Venues dropping at 9:00 AM ET: 4 Charles, The Eighty Six, Don Angie, Semma, L'Artusi
+        # Venues dropping at 9:00 AM ET: 4 Charles, The Eighty Six, San Sabino, Don Angie, Semma, L'Artusi
         self.assertEqual(
             venue_ids_due,
-            {"4-charles-prime-rib", "the-eighty-six", "don-angie", "semma", "l-artusi"},
+            {"4-charles-prime-rib", "the-eighty-six", "san-sabino", "don-angie", "semma", "l-artusi"},
         )
         self.assertTrue(all(r.stage_minutes == 20 for r in due))
 
@@ -164,7 +165,7 @@ class RollingWatchAndReminderTests(unittest.TestCase):
             grace_seconds=600,
             now_utc=datetime(2026, 7, 4, 8, 52, 0, tzinfo=NY_TZ).astimezone(timezone.utc),
         )
-        self.assertEqual(len(due_t10), 5)
+        self.assertEqual(len(due_t10), 6)
         self.assertTrue(all(r.stage_minutes == 10 for r in due_t10))
 
     def test_notify_imap_parser_resy_tock_doordash(self) -> None:
