@@ -1,7 +1,7 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "timezone": "America/New_York",
-  "notes": "14 hard-to-get NYC restaurants with America/New_York release rules and pre-filled 1-tap booking deep links (strictly human-in-the-loop).",
+  "notes": "Hard-to-get NYC restaurants with America/New_York release rules and pre-filled 1-tap booking deep links (strictly human-in-the-loop).",
   "venues": [
     {
       "venue_id": "4-charles-prime-rib",
@@ -16,16 +16,17 @@
       "aliases": ["4 charles", "4 charles prime rib", "four charles"]
     },
     {
-      "venue_id": "monkey-bar",
-      "name": "Monkey Bar",
-      "neighborhood": "Midtown East",
-      "platform": "resy",
-      "slug": "monkey-bar",
+      "venue_id": "the-eighty-six",
+      "name": "The Eighty Six",
+      "neighborhood": "West Village (86 Bedford St)",
+      "platform": "doordash",
+      "slug": "the-eighty-six",
+      "booking_url": "https://www.the86.nyc/",
       "rule_type": "rolling_days",
-      "days_in_advance": 21,
+      "days_in_advance": 14,
       "release_hour": 9,
       "release_minute": 0,
-      "aliases": ["monkey bar", "monkey bar nyc"]
+      "aliases": ["the eighty six", "eighty six", "the 86", "86 bedford"]
     },
     {
       "venue_id": "torrisi",
@@ -38,18 +39,6 @@
       "release_hour": 10,
       "release_minute": 0,
       "aliases": ["torrisi", "torrisi bar & restaurant", "torrisi nyc"]
-    },
-    {
-      "venue_id": "carbone",
-      "name": "Carbone",
-      "neighborhood": "Greenwich Village",
-      "platform": "resy",
-      "slug": "carbone",
-      "rule_type": "rolling_days",
-      "days_in_advance": 30,
-      "release_hour": 10,
-      "release_minute": 0,
-      "aliases": ["carbone", "carbone new york"]
     },
     {
       "venue_id": "don-angie",
@@ -74,18 +63,6 @@
       "release_hour": 9,
       "release_minute": 0,
       "aliases": ["semma", "semma nyc"]
-    },
-    {
-      "venue_id": "tatiana",
-      "name": "Tatiana",
-      "neighborhood": "Upper West Side (Lincoln Center)",
-      "platform": "resy",
-      "slug": "tatiana-by-kwame-onwuachi",
-      "rule_type": "rolling_days",
-      "days_in_advance": 28,
-      "release_hour": 12,
-      "release_minute": 0,
-      "aliases": ["tatiana", "tatiana by kwame onwuachi"]
     },
     {
       "venue_id": "i-sodi",
@@ -147,19 +124,6 @@
       "release_hour": 15,
       "release_minute": 0,
       "aliases": ["atomix", "atomix nyc"]
-    },
-    {
-      "venue_id": "per-se",
-      "name": "Per Se",
-      "neighborhood": "Columbus Circle",
-      "platform": "tock",
-      "slug": "perse",
-      "rule_type": "monthly_day",
-      "release_day_of_month": 1,
-      "months_ahead": 1,
-      "release_hour": 10,
-      "release_minute": 0,
-      "aliases": ["per se", "per se nyc"]
     },
     {
       "venue_id": "keens-steakhouse",

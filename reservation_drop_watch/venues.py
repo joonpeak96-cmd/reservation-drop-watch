@@ -25,6 +25,7 @@ class VenueRule:
     release_day_of_month: int = 1
     months_ahead: int = 1
     aliases: tuple[str, ...] = ()
+    booking_url: str = ""
 
     def describe_rule(self) -> str:
         hour_12 = self.release_hour % 12 or 12
@@ -53,6 +54,7 @@ def load_venues(venues_path: Path) -> list[VenueRule]:
                 release_day_of_month=int(item.get("release_day_of_month", 1)),
                 months_ahead=int(item.get("months_ahead", 1)),
                 aliases=tuple(str(a).strip().lower() for a in item.get("aliases", [])),
+                booking_url=str(item.get("booking_url", "")).strip(),
             )
         )
     return venues
@@ -93,7 +95,7 @@ def build_booking_deep_link(
     party_size: int = 2,
     earliest_time: str = "17:30",
 ) -> str:
-    """Build a pre-filled 1-tap booking URL for Resy, Tock, or OpenTable."""
+    """Build a pre-filled 1-tap booking URL for Resy, Tock, OpenTable, DoorDash, or SevenRooms."""
     date_str = dining_date.isoformat()
     platform = venue.platform.lower()
     if platform == "resy":
@@ -105,4 +107,10 @@ def build_booking_deep_link(
     if platform == "opentable":
         query = urlencode({"covers": party_size, "dateTime": f"{date_str}T{earliest_time}"})
         return f"https://www.opentable.com/r/{venue.slug}?{query}"
+    if platform in ("doordash", "sevenrooms", "direct"):
+        if venue.booking_url:
+            return venue.booking_url
+        if platform == "sevenrooms":
+            return f"https://www.sevenrooms.com/reservations/{venue.slug}"
+        return f"https://www.doordash.com/reservations/{venue.slug}"
     raise ValueError(f"Unsupported platform: {venue.platform!r}")

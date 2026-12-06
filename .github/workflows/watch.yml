@@ -44,7 +44,7 @@ jobs:
           restore-keys: |
             reservations-db-
 
-      - name: Sync 31-day rolling watches across all 14 NYC venues
+      - name: Sync 31-day rolling watches across all configured NYC venues
         run: python -m reservation_drop_watch sync-rolling-watches --days 31 --party 2 --earliest 17:30 --latest 21:30
 
       - name: Fire due staged drop reminders (T-20m / T-10m)

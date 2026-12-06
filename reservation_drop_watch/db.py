@@ -108,13 +108,21 @@ class ReservationStore:
         now_iso = (now_utc or datetime.now(timezone.utc)).isoformat()
 
         upserted = 0
+        active_venue_ids = [v.venue_id for v in venues]
         with self.conn:
             pruned_cur = self.conn.execute(
                 "DELETE FROM watches WHERE dining_date < ?",
                 (today_et.isoformat(),),
             )
             pruned = pruned_cur.rowcount or 0
-            # Prune orphaned reminder rows for deleted past watches
+            if active_venue_ids:
+                placeholders = ",".join("?" for _ in active_venue_ids)
+                removed_cur = self.conn.execute(
+                    f"DELETE FROM watches WHERE venue_id NOT IN ({placeholders})",
+                    active_venue_ids,
+                )
+                pruned += removed_cur.rowcount or 0
+            # Prune orphaned reminder rows for deleted watches
             self.conn.execute(
                 "DELETE FROM reminders_sent WHERE watch_id NOT IN (SELECT watch_id FROM watches)"
             )

@@ -8,8 +8,9 @@ Zero-dependency **Python 3.12** human-in-the-loop watcher for **14 hard-to-get N
 
 | Platform | Venues & `America/New_York` Release Rules |
 | --- | --- |
-| **Resy (11)** | **4 Charles Prime Rib** (21d 9am ET), **Monkey Bar** (21d 9am ET), **Torrisi** (30d 10am ET), **Carbone** (30d 10am ET), **Don Angie** (7d 9am ET), **Semma** (15d 9am ET), **Tatiana** (28d 12pm ET), **I Sodi** (14d 12am ET), **L'Artusi** (14d 9am ET), **Lilia** (30d 10am ET), **Bungalow** (20d 11am ET) |
-| **Tock (2)** | **Atomix** (1st of month 3pm ET), **Per Se** (1st of month 10am ET) |
+| **Resy (8)** | **4 Charles Prime Rib** (21d 9am ET), **Torrisi** (30d 10am ET), **Don Angie** (7d 9am ET), **Semma** (15d 9am ET), **I Sodi** (14d 12am ET), **L'Artusi** (14d 9am ET), **Lilia** (30d 10am ET), **Bungalow** (20d 11am ET) |
+| **DoorDash / SevenRooms (1)** | **The Eighty Six** (86 Bedford St — 14d 9am ET + same-day cancellation relay) |
+| **Tock (1)** | **Atomix** (1st of month 3pm ET) |
 | **OpenTable (1)** | **Keens Steakhouse** (30d 12am ET) |
 
 ## Features

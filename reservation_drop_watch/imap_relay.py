@@ -20,6 +20,8 @@ PLATFORM_SENDER_DOMAINS: dict[str, tuple[str, ...]] = {
     "resy": ("resy.com",),
     "opentable": ("opentable.com",),
     "tock": ("exploretock.com", "tockhq.com"),
+    "doordash": ("doordash.com", "sevenrooms.com", "the86.nyc"),
+    "sevenrooms": ("sevenrooms.com",),
 }
 
 NOTIFY_KEYWORDS = re.compile(
