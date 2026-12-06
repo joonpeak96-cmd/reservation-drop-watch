@@ -1,0 +1,40 @@
+# reservation-drop-watch
+
+Zero-dependency **Python 3.12** human-in-the-loop watcher for **14 hard-to-get NYC restaurants** across **Resy**, **Tock**, and **OpenTable**.
+
+> **Strictly Human-in-the-Loop:** Staged drop countdowns, pre-filled 1-tap booking deep links, and read-only Gmail IMAP Notify cancellation relays only — **no auto-booking, no botting, and no CAPTCHA bypass**.
+
+## Pre-Seeded NYC Venues (`config/nyc_top_venues.json`)
+
+| Platform | Venues & `America/New_York` Release Rules |
+| --- | --- |
+| **Resy (11)** | **4 Charles Prime Rib** (21d 9am ET), **Monkey Bar** (21d 9am ET), **Torrisi** (30d 10am ET), **Carbone** (30d 10am ET), **Don Angie** (7d 9am ET), **Semma** (15d 9am ET), **Tatiana** (28d 12pm ET), **I Sodi** (14d 12am ET), **L'Artusi** (14d 9am ET), **Lilia** (30d 10am ET), **Bungalow** (20d 11am ET) |
+| **Tock (2)** | **Atomix** (1st of month 3pm ET), **Per Se** (1st of month 10am ET) |
+| **OpenTable (1)** | **Keens Steakhouse** (30d 12am ET) |
+
+## Features
+
+- **31-Day Rolling Watch Sync:** `sync-rolling-watches --days 31 --party 2 --earliest 17:30 --latest 21:30` automatically watches every date in the next month across all 14 venues and prunes past dates in `data/reservations.db`.
+- **Staged Drop Reminders (`tick`):** Configurable `RES_REMINDER_MINUTES=20,10` and `RES_REMINDER_GRACE_SECONDS=600` to absorb GitHub Actions cron jitter without missing or double-firing alerts.
+- **Read-Only Gmail IMAP Notify Relay (`poll-imap`):** Opens Gmail `INBOX` in `readonly=True` mode and relays official Resy, OpenTable, and Tock Notify/waitlist emails with 1-tap deep links.
+- **Discord + Gmail SMTP Alerts:** Uses `RES_DISCORD_WEBHOOK_URL` and reuses `IMAP_PASSWORD` for Gmail SMTP.
+- **24/7 GitHub Actions + Monthly Keep-Alive:**
+  - `.github/workflows/watch.yml` runs every 5 minutes (`*/5 * * * *`) plus manual `workflow_dispatch` with a `send_test_alert` toggle and `actions/cache@v4` for `data/reservations.db`.
+  - `.github/workflows/keepalive.yml` runs monthly (`0 12 1 * *`) updating `.github/last_keepalive.txt` via `GITHUB_TOKEN` so GitHub never auto-pauses scheduled workflows after 60 days.
+
+## Quick Start
+
+```bash
+python -m reservation_drop_watch list-venues
+python -m reservation_drop_watch sync-rolling-watches --days 31 --party 2 --earliest 17:30 --latest 21:30
+python -m reservation_drop_watch upcoming-drops
+python -m unittest discover -s tests -v
+```
+
+## GitHub Actions Secrets
+
+Configure these repository secrets under **Settings → Secrets and variables → Actions**:
+
+- `RES_DISCORD_WEBHOOK_URL`
+- `EMAIL_ADDRESS`
+- `IMAP_PASSWORD` (Gmail App Password, reused for read-only IMAP + Gmail SMTP)

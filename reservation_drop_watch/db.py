@@ -1,0 +1,311 @@
+"""SQLite persistence for venues, rolling watches, staged drop reminders, and IMAP dedup."""
+
+from __future__ import annotations
+
+import sqlite3
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from typing import Iterable
+
+from .config import NY_TZ, now_et
+from .venues import VenueRule, build_booking_deep_link, compute_drop_datetime_et
+
+SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS watches (
+    watch_id TEXT PRIMARY KEY,
+    venue_id TEXT NOT NULL,
+    venue_name TEXT NOT NULL,
+    platform TEXT NOT NULL,
+    dining_date TEXT NOT NULL,
+    party_size INTEGER NOT NULL,
+    earliest_time TEXT NOT NULL,
+    latest_time TEXT NOT NULL,
+    drop_at_utc TEXT NOT NULL,
+    drop_at_et TEXT NOT NULL,
+    booking_url TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS reminders_sent (
+    watch_id TEXT NOT NULL,
+    stage_minutes INTEGER NOT NULL,
+    channels TEXT NOT NULL,
+    sent_at TEXT NOT NULL,
+    PRIMARY KEY (watch_id, stage_minutes)
+);
+
+CREATE TABLE IF NOT EXISTS imap_processed (
+    message_id TEXT PRIMARY KEY,
+    platform TEXT NOT NULL,
+    venue_id TEXT NOT NULL DEFAULT '',
+    subject TEXT NOT NULL,
+    sender TEXT NOT NULL,
+    relayed INTEGER NOT NULL DEFAULT 0,
+    processed_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_watches_dining_date ON watches(dining_date);
+CREATE INDEX IF NOT EXISTS idx_watches_drop_at_utc ON watches(drop_at_utc);
+"""
+
+
+@dataclass(frozen=True)
+class WatchRecord:
+    watch_id: str
+    venue_id: str
+    venue_name: str
+    platform: str
+    dining_date: str
+    party_size: int
+    earliest_time: str
+    latest_time: str
+    drop_at_utc: datetime
+    drop_at_et: str
+    booking_url: str
+
+
+@dataclass(frozen=True)
+class DueReminder:
+    watch: WatchRecord
+    stage_minutes: int
+    seconds_until_drop: int
+
+
+class ReservationStore:
+    def __init__(self, db_path: Path) -> None:
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.conn = sqlite3.connect(str(self.db_path))
+        self.conn.row_factory = sqlite3.Row
+        self.init_schema()
+
+    def close(self) -> None:
+        self.conn.close()
+
+    def __enter__(self) -> "ReservationStore":
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    def init_schema(self) -> None:
+        self.conn.executescript(SCHEMA_SQL)
+        self.conn.commit()
+
+    def sync_rolling_watches(
+        self,
+        venues: list[VenueRule],
+        days: int = 31,
+        party_size: int = 2,
+        earliest_time: str = "17:30",
+        latest_time: str = "21:30",
+        now_utc: datetime | None = None,
+    ) -> dict[str, int]:
+        """Upsert watches for [today_et .. today_et + days] across all venues and prune past dates."""
+        current_et = now_et(now_utc)
+        today_et: date = current_et.date()
+        now_iso = (now_utc or datetime.now(timezone.utc)).isoformat()
+
+        upserted = 0
+        with self.conn:
+            pruned_cur = self.conn.execute(
+                "DELETE FROM watches WHERE dining_date < ?",
+                (today_et.isoformat(),),
+            )
+            pruned = pruned_cur.rowcount or 0
+            # Prune orphaned reminder rows for deleted past watches
+            self.conn.execute(
+                "DELETE FROM reminders_sent WHERE watch_id NOT IN (SELECT watch_id FROM watches)"
+            )
+
+            for offset in range(0, days + 1):
+                target_date = today_et + timedelta(days=offset)
+                date_iso = target_date.isoformat()
+                for venue in venues:
+                    drop_et = compute_drop_datetime_et(venue, target_date)
+                    drop_utc = drop_et.astimezone(timezone.utc)
+                    watch_id = f"{venue.venue_id}:{date_iso}:p{party_size}"
+                    booking_url = build_booking_deep_link(
+                        venue=venue,
+                        dining_date=target_date,
+                        party_size=party_size,
+                        earliest_time=earliest_time,
+                    )
+                    self.conn.execute(
+                        """
+                        INSERT INTO watches (
+                            watch_id, venue_id, venue_name, platform, dining_date,
+                            party_size, earliest_time, latest_time,
+                            drop_at_utc, drop_at_et, booking_url, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(watch_id) DO UPDATE SET
+                            venue_name = excluded.venue_name,
+                            platform = excluded.platform,
+                            earliest_time = excluded.earliest_time,
+                            latest_time = excluded.latest_time,
+                            drop_at_utc = excluded.drop_at_utc,
+                            drop_at_et = excluded.drop_at_et,
+                            booking_url = excluded.booking_url,
+                            updated_at = excluded.updated_at
+                        """,
+                        (
+                            watch_id,
+                            venue.venue_id,
+                            venue.name,
+                            venue.platform,
+                            date_iso,
+                            party_size,
+                            earliest_time,
+                            latest_time,
+                            drop_utc.isoformat(),
+                            drop_et.strftime("%Y-%m-%d %I:%M %p %Z"),
+                            booking_url,
+                            now_iso,
+                        ),
+                    )
+                    upserted += 1
+
+        total_active = int(self.conn.execute("SELECT COUNT(*) FROM watches").fetchone()[0])
+        return {"upserted": upserted, "pruned": pruned, "total_active": total_active}
+
+    def list_watches(self, venue_id: str = "") -> list[WatchRecord]:
+        if venue_id:
+            rows = self.conn.execute(
+                "SELECT * FROM watches WHERE venue_id = ? ORDER BY dining_date, venue_name",
+                (venue_id,),
+            ).fetchall()
+        else:
+            rows = self.conn.execute(
+                "SELECT * FROM watches ORDER BY drop_at_utc, venue_name"
+            ).fetchall()
+        return [self._row_to_watch(row) for row in rows]
+
+    @staticmethod
+    def _row_to_watch(row: sqlite3.Row) -> WatchRecord:
+        drop_utc = datetime.fromisoformat(row["drop_at_utc"])
+        if drop_utc.tzinfo is None:
+            drop_utc = drop_utc.replace(tzinfo=timezone.utc)
+        return WatchRecord(
+            watch_id=row["watch_id"],
+            venue_id=row["venue_id"],
+            venue_name=row["venue_name"],
+            platform=row["platform"],
+            dining_date=row["dining_date"],
+            party_size=int(row["party_size"]),
+            earliest_time=row["earliest_time"],
+            latest_time=row["latest_time"],
+            drop_at_utc=drop_utc,
+            drop_at_et=row["drop_at_et"],
+            booking_url=row["booking_url"],
+        )
+
+    def _is_reminder_sent(self, watch_id: str, stage_minutes: int) -> bool:
+        row = self.conn.execute(
+            "SELECT 1 FROM reminders_sent WHERE watch_id = ? AND stage_minutes = ?",
+            (watch_id, stage_minutes),
+        ).fetchone()
+        return row is not None
+
+    def mark_reminder_sent(
+        self,
+        watch_id: str,
+        stage_minutes: int,
+        channels: Iterable[str],
+        now_utc: datetime | None = None,
+    ) -> None:
+        now_iso = (now_utc or datetime.now(timezone.utc)).isoformat()
+        channels_str = ",".join(sorted(set(channels)))
+        with self.conn:
+            self.conn.execute(
+                """
+                INSERT OR IGNORE INTO reminders_sent (watch_id, stage_minutes, channels, sent_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (watch_id, stage_minutes, channels_str, now_iso),
+            )
+
+    def find_due_reminders(
+        self,
+        reminder_minutes: tuple[int, ...],
+        grace_seconds: int = 600,
+        now_utc: datetime | None = None,
+    ) -> list[DueReminder]:
+        """Find staged reminders whose trigger window [target_time, target_time + grace] contains now."""
+        now = now_utc or datetime.now(timezone.utc)
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=timezone.utc)
+
+        due: list[DueReminder] = []
+        watches = self.list_watches()
+        for watch in watches:
+            # Never fire drop reminders after the drop itself has already passed
+            if now >= watch.drop_at_utc:
+                continue
+            seconds_until_drop = int((watch.drop_at_utc - now).total_seconds())
+            for stage in reminder_minutes:
+                trigger_at = watch.drop_at_utc - timedelta(minutes=stage)
+                window_end = trigger_at + timedelta(seconds=grace_seconds)
+                if trigger_at <= now <= window_end:
+                    if not self._is_reminder_sent(watch.watch_id, stage):
+                        due.append(
+                            DueReminder(
+                                watch=watch,
+                                stage_minutes=stage,
+                                seconds_until_drop=seconds_until_drop,
+                            )
+                        )
+        due.sort(key=lambda r: (r.watch.drop_at_utc, r.stage_minutes, r.watch.venue_name))
+        return due
+
+    def list_upcoming_drops(self, limit: int = 20, now_utc: datetime | None = None) -> list[WatchRecord]:
+        now = now_utc or datetime.now(timezone.utc)
+        rows = self.conn.execute(
+            "SELECT * FROM watches WHERE drop_at_utc >= ? ORDER BY drop_at_utc ASC LIMIT ?",
+            (now.isoformat(), limit),
+        ).fetchall()
+        return [self._row_to_watch(row) for row in rows]
+
+    def has_active_watch(self, venue_id: str, dining_date: str = "") -> WatchRecord | None:
+        if dining_date:
+            row = self.conn.execute(
+                "SELECT * FROM watches WHERE venue_id = ? AND dining_date = ? LIMIT 1",
+                (venue_id, dining_date),
+            ).fetchone()
+        else:
+            row = self.conn.execute(
+                "SELECT * FROM watches WHERE venue_id = ? ORDER BY dining_date ASC LIMIT 1",
+                (venue_id,),
+            ).fetchone()
+        return self._row_to_watch(row) if row else None
+
+    def is_imap_processed(self, message_id: str) -> bool:
+        row = self.conn.execute(
+            "SELECT 1 FROM imap_processed WHERE message_id = ?",
+            (message_id,),
+        ).fetchone()
+        return row is not None
+
+    def mark_imap_processed(
+        self,
+        message_id: str,
+        platform: str,
+        subject: str,
+        sender: str,
+        venue_id: str = "",
+        relayed: bool = False,
+        now_utc: datetime | None = None,
+    ) -> None:
+        now_iso = (now_utc or datetime.now(timezone.utc)).isoformat()
+        with self.conn:
+            self.conn.execute(
+                """
+                INSERT OR IGNORE INTO imap_processed (
+                    message_id, platform, venue_id, subject, sender, relayed, processed_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (message_id, platform, venue_id, subject, sender, 1 if relayed else 0, now_iso),
+            )
+
+    def format_drop_et(self, dt_utc: datetime) -> str:
+        return dt_utc.astimezone(NY_TZ).strftime("%Y-%m-%d %I:%M %p %Z")

@@ -1,0 +1,58 @@
+name: Reservation Drop Watch
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+    inputs:
+      send_test_alert:
+        description: "Send a live test alert to Discord and Gmail SMTP"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: reservation-drop-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    env:
+      RES_REMINDER_MINUTES: "20,10"
+      RES_REMINDER_GRACE_SECONDS: "600"
+      RES_DISCORD_WEBHOOK_URL: ${{ secrets.RES_DISCORD_WEBHOOK_URL }}
+      EMAIL_ADDRESS: ${{ secrets.EMAIL_ADDRESS }}
+      IMAP_PASSWORD: ${{ secrets.IMAP_PASSWORD }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Restore SQLite database cache
+        uses: actions/cache@v4
+        with:
+          path: data/reservations.db
+          key: reservations-db-${{ github.run_id }}
+          restore-keys: |
+            reservations-db-
+
+      - name: Sync 31-day rolling watches across all 14 NYC venues
+        run: python -m reservation_drop_watch sync-rolling-watches --days 31 --party 2 --earliest 17:30 --latest 21:30
+
+      - name: Fire due staged drop reminders (T-20m / T-10m)
+        run: python -m reservation_drop_watch tick
+
+      - name: Poll Gmail IMAP (read-only) for official Resy, OpenTable & Tock Notify emails
+        run: python -m reservation_drop_watch poll-imap
+
+      - name: Send live test alert (manual dispatch)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.send_test_alert == true }}
+        run: python -m reservation_drop_watch send-test-alert
