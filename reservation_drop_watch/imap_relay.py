@@ -14,7 +14,7 @@ from urllib.parse import urlparse
 from .config import Settings
 from .db import ReservationStore
 from .notifier import send_notify_relay_alert
-from .venues import VenueRule, build_booking_deep_link
+from .venues import VenueRule, build_booking_deep_link, build_party_deep_links
 
 PLATFORM_SENDER_DOMAINS: dict[str, tuple[str, ...]] = {
     "resy": ("resy.com",),
@@ -44,6 +44,44 @@ MONTH_MAP = {
     "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
     "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
 }
+
+TIME_12H_PATTERN = re.compile(r"\b(1[0-2]|0?[1-9])(?::([0-5]\d))?\s*(am|pm)\b", re.IGNORECASE)
+TIME_24H_PATTERN = re.compile(r"\b([01]?\d|2[0-3]):([0-5]\d)\b")
+
+
+def _hhmm_to_minutes(hhmm: str) -> int:
+    h, m = hhmm.strip().split(":", 1)
+    return int(h) * 60 + int(m)
+
+
+def _extract_times_minutes(text: str) -> list[int]:
+    """Extract explicit dining times from Notify email text as minutes since midnight."""
+    # Strip URLs first so query params like dateTime=... don't pollute time detection
+    cleaned = URL_PATTERN.sub(" ", text or "")
+    times: list[int] = []
+    for hour_s, min_s, ampm in TIME_12H_PATTERN.findall(cleaned):
+        hour = int(hour_s) % 12
+        if ampm.lower() == "pm":
+            hour += 12
+        minute = int(min_s) if min_s else 0
+        times.append(hour * 60 + minute)
+    if not times:
+        for hour_s, min_s in TIME_24H_PATTERN.findall(cleaned):
+            hour = int(hour_s)
+            minute = int(min_s)
+            if 10 <= hour <= 23:
+                times.append(hour * 60 + minute)
+    return times
+
+
+def _is_within_time_window(text: str, earliest_time: str = "18:00", latest_time: str = "21:00") -> bool:
+    """Return True if no explicit time is listed, or at least one listed time is within [earliest, latest]."""
+    times = _extract_times_minutes(text)
+    if not times:
+        return True
+    lo = _hhmm_to_minutes(earliest_time)
+    hi = _hhmm_to_minutes(latest_time)
+    return any(lo <= t <= hi for t in times)
 
 
 @dataclass(frozen=True)
@@ -140,8 +178,10 @@ def parse_notify_email(
     msg: Message,
     venues: list[VenueRule],
     reference_date: date | None = None,
+    earliest_time: str = "18:00",
+    latest_time: str = "21:00",
 ) -> ParsedNotifyEmail | None:
-    """Parse an official Resy/OpenTable/Tock Notify cancellation email."""
+    """Parse an official Resy/OpenTable/Tock/DoorDash Notify email within the dining time window."""
     sender = _decode_header_str(msg.get("From"))
     platform = detect_platform_from_sender(sender)
     if platform is None:
@@ -167,6 +207,9 @@ def parse_notify_email(
     if matched_venue is None:
         return None
 
+    if not _is_within_time_window(combined, earliest_time=earliest_time, latest_time=latest_time):
+        return None
+
     dining_date_str = _extract_dining_date(combined, reference_date=reference_date)
     allowed_domains = PLATFORM_SENDER_DOMAINS[platform]
     deep_link = ""
@@ -178,7 +221,7 @@ def parse_notify_email(
 
     if not deep_link:
         target_d = date.fromisoformat(dining_date_str) if dining_date_str else (reference_date or date.today())
-        deep_link = build_booking_deep_link(matched_venue, target_d)
+        deep_link = build_booking_deep_link(matched_venue, target_d, earliest_time=earliest_time)
 
     msg_id = (msg.get("Message-ID") or f"{sender}|{subject}").strip()
     snippet = re.sub(r"\s+", " ", body).strip()[:300]
@@ -231,7 +274,12 @@ def poll_gmail_imap_readonly(
                 skipped += 1
                 continue
 
-            parsed = parse_notify_email(msg, venues)
+            parsed = parse_notify_email(
+                msg,
+                venues,
+                earliest_time=settings.earliest_time,
+                latest_time=settings.latest_time,
+            )
             if parsed is None:
                 store.mark_imap_processed(
                     message_id=msg_id,
@@ -245,6 +293,17 @@ def poll_gmail_imap_readonly(
             # Prefer pre-filled watch deep link if an active watch matches the venue & date
             active_watch = store.has_active_watch(parsed.venue.venue_id, parsed.dining_date)
             final_link = parsed.deep_link or (active_watch.booking_url if active_watch else "")
+            target_d = (
+                date.fromisoformat(parsed.dining_date)
+                if parsed.dining_date
+                else date.today()
+            )
+            party_links = build_party_deep_links(
+                parsed.venue,
+                target_d,
+                party_sizes=settings.party_sizes,
+                earliest_time=settings.earliest_time,
+            )
 
             send_notify_relay_alert(
                 settings=settings,
@@ -255,6 +314,7 @@ def poll_gmail_imap_readonly(
                 sender=parsed.sender,
                 deep_link=final_link,
                 snippet=parsed.snippet,
+                party_links=party_links,
             )
             store.mark_imap_processed(
                 message_id=msg_id,

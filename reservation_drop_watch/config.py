@@ -12,6 +12,9 @@ DEFAULT_DB_PATH = Path("data/reservations.db")
 DEFAULT_VENUES_PATH = Path("config/nyc_top_venues.json")
 DEFAULT_REMINDER_MINUTES = (20, 10)
 DEFAULT_GRACE_SECONDS = 600
+DEFAULT_EARLIEST_TIME = "18:00"
+DEFAULT_LATEST_TIME = "21:00"
+DEFAULT_PARTY_SIZES = (2, 4, 6)
 
 
 class _FallbackAmericaNewYork(tzinfo):
@@ -65,12 +68,28 @@ def parse_reminder_minutes(raw: str) -> tuple[int, ...]:
     return tuple(unique_sorted) if unique_sorted else DEFAULT_REMINDER_MINUTES
 
 
+def parse_party_sizes(raw: str) -> tuple[int, ...]:
+    values: list[int] = []
+    for part in (raw or "").split(","):
+        cleaned = part.strip()
+        if not cleaned:
+            continue
+        size = int(cleaned)
+        if size >= 1:
+            values.append(size)
+    unique_sorted = sorted(set(values))
+    return tuple(unique_sorted) if unique_sorted else DEFAULT_PARTY_SIZES
+
+
 @dataclass(frozen=True)
 class Settings:
     db_path: Path
     venues_path: Path
     reminder_minutes: tuple[int, ...]
     reminder_grace_seconds: int
+    earliest_time: str
+    latest_time: str
+    party_sizes: tuple[int, ...]
     discord_webhook_url: str
     email_address: str
     imap_password: str
@@ -91,12 +110,18 @@ class Settings:
         alert_email_to = os.getenv("ALERT_EMAIL_TO", "").strip() or email_address
         reminder_raw = os.getenv("RES_REMINDER_MINUTES", "20,10")
         grace_raw = os.getenv("RES_REMINDER_GRACE_SECONDS", str(DEFAULT_GRACE_SECONDS))
+        earliest_time = os.getenv("RES_EARLIEST_TIME", DEFAULT_EARLIEST_TIME).strip() or DEFAULT_EARLIEST_TIME
+        latest_time = os.getenv("RES_LATEST_TIME", DEFAULT_LATEST_TIME).strip() or DEFAULT_LATEST_TIME
+        party_sizes_raw = os.getenv("RES_PARTY_SIZES", "2,4,6")
 
         return cls(
             db_path=db_path or Path(os.getenv("RES_DB_PATH", str(DEFAULT_DB_PATH))),
             venues_path=venues_path or Path(os.getenv("RES_VENUES_PATH", str(DEFAULT_VENUES_PATH))),
             reminder_minutes=parse_reminder_minutes(reminder_raw),
             reminder_grace_seconds=max(0, int(grace_raw)),
+            earliest_time=earliest_time,
+            latest_time=latest_time,
+            party_sizes=parse_party_sizes(party_sizes_raw),
             discord_webhook_url=os.getenv("RES_DISCORD_WEBHOOK_URL", "").strip(),
             email_address=email_address,
             imap_password=os.getenv("IMAP_PASSWORD", "").strip(),

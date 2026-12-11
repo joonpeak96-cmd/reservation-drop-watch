@@ -13,7 +13,12 @@ from reservation_drop_watch.config import NY_TZ, parse_reminder_minutes
 from reservation_drop_watch.db import ReservationStore
 from reservation_drop_watch.imap_relay import parse_notify_email
 from reservation_drop_watch.notifier import build_drop_reminder_messages
-from reservation_drop_watch.venues import build_booking_deep_link, compute_drop_datetime_et, load_venues
+from reservation_drop_watch.venues import (
+    build_booking_deep_link,
+    build_party_deep_links,
+    compute_drop_datetime_et,
+    load_venues,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 VENUES_PATH = REPO_ROOT / "config" / "nyc_top_venues.json"
@@ -69,17 +74,26 @@ class VenueRulesTests(unittest.TestCase):
 
     def test_prefilled_booking_deep_links(self) -> None:
         d = date(2026, 8, 15)
-        resy_url = build_booking_deep_link(self.by_id["torrisi"], d, party_size=2, earliest_time="17:30")
+        resy_url = build_booking_deep_link(self.by_id["torrisi"], d, party_size=2, earliest_time="18:00")
         self.assertEqual(resy_url, "https://resy.com/cities/ny/torrisi?date=2026-08-15&seats=2")
 
-        tock_url = build_booking_deep_link(self.by_id["atomix"], d, party_size=2, earliest_time="17:30")
-        self.assertIn("https://www.exploretock.com/atomixnyc/search?", tock_url)
-        self.assertIn("date=2026-08-15", tock_url)
+        resy_multi = build_party_deep_links(self.by_id["torrisi"], d, party_sizes=(2, 4, 6), earliest_time="18:00")
+        self.assertEqual(resy_multi[2], "https://resy.com/cities/ny/torrisi?date=2026-08-15&seats=2")
+        self.assertEqual(resy_multi[4], "https://resy.com/cities/ny/torrisi?date=2026-08-15&seats=4")
+        self.assertEqual(resy_multi[6], "https://resy.com/cities/ny/torrisi?date=2026-08-15&seats=6")
 
-        ot_url = build_booking_deep_link(self.by_id["keens-steakhouse"], d, party_size=2, earliest_time="17:30")
-        self.assertIn("https://www.opentable.com/r/keens-steakhouse-new-york?", ot_url)
+        tock_multi = build_party_deep_links(self.by_id["atomix"], d, party_sizes=(2, 4, 6), earliest_time="18:00")
+        self.assertIn("size=4", tock_multi[4])
+        self.assertIn("size=6", tock_multi[6])
+        self.assertIn("time=18%3A00", tock_multi[2])
 
-        dd_url = build_booking_deep_link(self.by_id["the-eighty-six"], d, party_size=2, earliest_time="17:30")
+        ot_multi = build_party_deep_links(self.by_id["keens-steakhouse"], d, party_sizes=(2, 4, 6), earliest_time="18:00")
+        self.assertIn("covers=2", ot_multi[2])
+        self.assertIn("covers=4", ot_multi[4])
+        self.assertIn("covers=6", ot_multi[6])
+        self.assertIn("2026-08-15T18%3A00", ot_multi[2])
+
+        dd_url = build_booking_deep_link(self.by_id["the-eighty-six"], d, party_size=2, earliest_time="18:00")
         self.assertEqual(dd_url, "https://www.the86.nyc/")
 
 
@@ -148,8 +162,15 @@ class RollingWatchAndReminderTests(unittest.TestCase):
         self.assertTrue(all(r.stage_minutes == 20 for r in due))
 
         for rem in due:
-            subj, body, payload = build_drop_reminder_messages(rem)
+            venue_rule = next(v for v in self.venues if v.venue_id == rem.watch.venue_id)
+            links = build_party_deep_links(venue_rule, date.fromisoformat(rem.watch.dining_date), (2, 4, 6), "18:00")
+            subj, body, payload = build_drop_reminder_messages(rem, party_links=links)
             self.assertIn("T-20m", subj)
+            self.assertIn("Party of 2:", body)
+            self.assertIn("Party of 4:", body)
+            self.assertIn("Party of 6:", body)
+            self.assertIn("[Party of 4]", payload["embeds"][0]["description"])
+            self.assertIn("[Party of 6]", payload["embeds"][0]["description"])
             json.dumps(payload)
             self.store.mark_reminder_sent(rem.watch.watch_id, rem.stage_minutes, ["discord"], now_utc=base_utc)
 
@@ -169,26 +190,42 @@ class RollingWatchAndReminderTests(unittest.TestCase):
         self.assertTrue(all(r.stage_minutes == 10 for r in due_t10))
 
     def test_notify_imap_parser_resy_tock_doordash(self) -> None:
+        # 7:30 PM is inside 6-9 PM (18:00-21:00) -> accepted
         resy_msg = EmailMessage()
         resy_msg["Message-ID"] = "<notify-resy-1@resy.com>"
         resy_msg["From"] = "Resy Notify <notify@resy.com>"
-        resy_msg["Subject"] = "A table is available at 4 Charles Prime Rib on July 18, 2026"
+        resy_msg["Subject"] = "A table is available at 4 Charles Prime Rib on July 18, 2026 at 7:30 PM"
         resy_msg.set_content(
-            "Good news! A table for 2 just opened at 4 Charles Prime Rib. "
+            "Good news! A table for 2 just opened at 4 Charles Prime Rib at 7:30 PM. "
             "Book now: https://resy.com/cities/ny/4-charles-prime-rib?date=2026-07-18&seats=2"
         )
-        parsed = parse_notify_email(resy_msg, self.venues, reference_date=date(2026, 7, 4))
+        parsed = parse_notify_email(resy_msg, self.venues, reference_date=date(2026, 7, 4), earliest_time="18:00", latest_time="21:00")
         self.assertIsNotNone(parsed)
         assert parsed is not None
         self.assertEqual(parsed.platform, "resy")
         self.assertEqual(parsed.venue.venue_id, "4-charles-prime-rib")
+
+        # 5:15 PM and 9:30 PM are outside 6-9 PM -> rejected
+        early_msg = EmailMessage()
+        early_msg["Message-ID"] = "<notify-resy-early@resy.com>"
+        early_msg["From"] = "Resy Notify <notify@resy.com>"
+        early_msg["Subject"] = "A table is available at 4 Charles Prime Rib at 5:15 PM"
+        early_msg.set_content("Table open at 5:15 PM.")
+        self.assertIsNone(parse_notify_email(early_msg, self.venues, earliest_time="18:00", latest_time="21:00"))
+
+        late_msg = EmailMessage()
+        late_msg["Message-ID"] = "<notify-resy-late@resy.com>"
+        late_msg["From"] = "Resy Notify <notify@resy.com>"
+        late_msg["Subject"] = "A table is available at Torrisi at 9:30 PM"
+        late_msg.set_content("Table open at 9:30 PM.")
+        self.assertIsNone(parse_notify_email(late_msg, self.venues, earliest_time="18:00", latest_time="21:00"))
 
         dd_msg = EmailMessage()
         dd_msg["Message-ID"] = "<notify-dd-1@doordash.com>"
         dd_msg["From"] = "DoorDash Reservations <no-reply@doordash.com>"
         dd_msg["Subject"] = "Table available at The Eighty Six for 2026-07-18"
         dd_msg.set_content("A table just opened at The Eighty Six.")
-        parsed_dd = parse_notify_email(dd_msg, self.venues, reference_date=date(2026, 7, 4))
+        parsed_dd = parse_notify_email(dd_msg, self.venues, reference_date=date(2026, 7, 4), earliest_time="18:00", latest_time="21:00")
         self.assertIsNotNone(parsed_dd)
         assert parsed_dd is not None
         self.assertEqual(parsed_dd.venue.venue_id, "the-eighty-six")

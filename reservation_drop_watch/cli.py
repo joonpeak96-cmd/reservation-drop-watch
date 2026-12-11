@@ -5,13 +5,14 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from datetime import date
 from pathlib import Path
 
 from .config import Settings
 from .db import ReservationStore
 from .imap_relay import poll_gmail_imap_readonly
 from .notifier import send_drop_reminder, send_test_alert
-from .venues import load_venues
+from .venues import build_party_deep_links, load_venues
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -33,8 +34,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sync_p.add_argument("--days", type=int, default=31, help="Days ahead to watch (default: 31)")
     sync_p.add_argument("--party", type=int, default=2, help="Party size (default: 2)")
-    sync_p.add_argument("--earliest", default="17:30", help="Earliest preferred dining time HH:MM")
-    sync_p.add_argument("--latest", default="21:30", help="Latest preferred dining time HH:MM")
+    sync_p.add_argument("--earliest", default="18:00", help="Earliest preferred dining time HH:MM (default: 18:00)")
+    sync_p.add_argument("--latest", default="21:00", help="Latest preferred dining time HH:MM (default: 21:00)")
 
     upcoming_p = sub.add_parser("upcoming-drops", help="Show the next upcoming reservation drops")
     upcoming_p.add_argument("--limit", type=int, default=15, help="Number of upcoming drops to show")
@@ -89,6 +90,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "tick":
+            venues_by_id = {v.venue_id: v for v in venues}
             due = store.find_due_reminders(
                 reminder_minutes=settings.reminder_minutes,
                 grace_seconds=settings.reminder_grace_seconds,
@@ -96,9 +98,20 @@ def main(argv: list[str] | None = None) -> int:
             sent_count = 0
             details: list[dict] = []
             for rem in due:
+                venue_rule = venues_by_id.get(rem.watch.venue_id)
+                party_links = (
+                    build_party_deep_links(
+                        venue=venue_rule,
+                        dining_date=date.fromisoformat(rem.watch.dining_date),
+                        party_sizes=settings.party_sizes,
+                        earliest_time=rem.watch.earliest_time,
+                    )
+                    if venue_rule
+                    else {rem.watch.party_size: rem.watch.booking_url}
+                )
                 channels: list[str] = []
                 if not args.dry_run:
-                    channels = send_drop_reminder(settings, rem)
+                    channels = send_drop_reminder(settings, rem, party_links=party_links)
                     if channels:
                         store.mark_reminder_sent(rem.watch.watch_id, rem.stage_minutes, channels)
                         sent_count += 1
@@ -109,6 +122,7 @@ def main(argv: list[str] | None = None) -> int:
                         "dining_date": rem.watch.dining_date,
                         "stage_minutes": rem.stage_minutes,
                         "drop_at_et": rem.watch.drop_at_et,
+                        "party_links": party_links,
                         "channels": channels,
                     }
                 )

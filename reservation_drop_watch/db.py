@@ -98,8 +98,8 @@ class ReservationStore:
         venues: list[VenueRule],
         days: int = 31,
         party_size: int = 2,
-        earliest_time: str = "17:30",
-        latest_time: str = "21:30",
+        earliest_time: str = "18:00",
+        latest_time: str = "21:00",
         now_utc: datetime | None = None,
     ) -> dict[str, int]:
         """Upsert watches for [today_et .. today_et + days] across all venues and prune past dates."""

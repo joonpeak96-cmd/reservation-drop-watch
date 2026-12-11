@@ -58,15 +58,21 @@ def _format_countdown(seconds: int) -> str:
     return f"{mins}m {secs:02d}s"
 
 
-def build_drop_reminder_messages(reminder: DueReminder) -> tuple[str, str, dict]:
+def build_drop_reminder_messages(
+    reminder: DueReminder,
+    party_links: dict[int, str] | None = None,
+) -> tuple[str, str, dict]:
     watch = reminder.watch
     countdown = _format_countdown(reminder.seconds_until_drop)
     platform_upper = watch.platform.upper()
+    links = party_links or {watch.party_size: watch.booking_url}
+    party_summary = "/".join(str(s) for s in sorted(links))
 
     subject = (
         f"[DROP IN T-{reminder.stage_minutes}m] {watch.venue_name} ({platform_upper}) — "
-        f"Dining {watch.dining_date} (Party of {watch.party_size})"
+        f"Dining {watch.dining_date} (Party {party_summary}, {watch.earliest_time}–{watch.latest_time})"
     )
+    link_lines = [f"  Party of {size}: {url}" for size, url in sorted(links.items())]
     body = "\n".join(
         [
             f"Human-in-the-Loop Reservation Drop Reminder (T-{reminder.stage_minutes}m)",
@@ -74,15 +80,17 @@ def build_drop_reminder_messages(reminder: DueReminder) -> tuple[str, str, dict]
             f"Venue:           {watch.venue_name}",
             f"Platform:        {platform_upper}",
             f"Dining Date:     {watch.dining_date}",
-            f"Party / Window:  Party of {watch.party_size} ({watch.earliest_time}–{watch.latest_time})",
+            f"Target Window:   {watch.earliest_time}–{watch.latest_time} (6:00 PM – 9:00 PM)",
             f"Exact Drop Time: {watch.drop_at_et}",
             f"Countdown:       ~{countdown}",
-            f"1-Tap Deep Link: {watch.booking_url}",
+            "1-Tap Autofill Links:",
+            *link_lines,
             "",
-            "Action: Open the 1-tap deep link now, confirm you are signed in, and book manually at drop time.",
+            "Action: Open your desired party-size link now, confirm you are signed in, and book manually at drop time.",
         ]
     )
 
+    discord_links = " | ".join(f"[Party of {size}]({url})" for size, url in sorted(links.items()))
     color = 0xE74C3C if reminder.stage_minutes <= 10 else 0xF39C12
     discord_payload = {
         "username": "NYC Reservation Drop Watch",
@@ -93,11 +101,11 @@ def build_drop_reminder_messages(reminder: DueReminder) -> tuple[str, str, dict]
                 "color": color,
                 "description": (
                     f"Drops at **{watch.drop_at_et}** (~{countdown} left).\n"
-                    f"[Open 1-Tap Pre-Filled Booking Link]({watch.booking_url})"
+                    f"**1-Tap Autofill Links:** {discord_links}"
                 ),
                 "fields": [
                     {"name": "Dining Date", "value": watch.dining_date, "inline": True},
-                    {"name": "Party Size", "value": str(watch.party_size), "inline": True},
+                    {"name": "Party Sizes", "value": party_summary, "inline": True},
                     {"name": "Target Window", "value": f"{watch.earliest_time}–{watch.latest_time}", "inline": True},
                 ],
                 "footer": {"text": "Strictly human-in-the-loop: open link & reserve manually"},
@@ -108,8 +116,12 @@ def build_drop_reminder_messages(reminder: DueReminder) -> tuple[str, str, dict]
     return subject, body, discord_payload
 
 
-def send_drop_reminder(settings: Settings, reminder: DueReminder) -> list[str]:
-    subject, body, discord_payload = build_drop_reminder_messages(reminder)
+def send_drop_reminder(
+    settings: Settings,
+    reminder: DueReminder,
+    party_links: dict[int, str] | None = None,
+) -> list[str]:
+    subject, body, discord_payload = build_drop_reminder_messages(reminder, party_links=party_links)
     channels: list[str] = []
     if settings.discord_webhook_url and _post_discord_webhook(settings.discord_webhook_url, discord_payload):
         channels.append("discord")
@@ -127,10 +139,12 @@ def send_notify_relay_alert(
     sender: str,
     deep_link: str,
     snippet: str,
+    party_links: dict[int, str] | None = None,
 ) -> list[str]:
     platform_upper = platform.upper()
     date_label = dining_date or "Check Email"
     alert_subject = f"[{platform_upper} NOTIFY] {venue_name} — Cancellation / Table Available ({date_label})"
+    extra_lines = [f"  Party of {size}: {url}" for size, url in sorted((party_links or {}).items())]
     body = "\n".join(
         [
             f"Urgent {platform_upper} Notify Cancellation Relay (Read-Only Gmail IMAP)",
@@ -138,14 +152,21 @@ def send_notify_relay_alert(
             f"Venue:           {venue_name}",
             f"Platform:        {platform_upper}",
             f"Matched Date:    {date_label}",
+            f"Target Window:   {settings.earliest_time}–{settings.latest_time}",
             f"Original Email:  {subject_line}",
             f"From:            {sender}",
-            f"1-Tap Deep Link: {deep_link}",
+            f"Direct Link:     {deep_link}",
+            *(["1-Tap Autofill Links:", *extra_lines] if extra_lines else []),
             "",
             f"Excerpt: {snippet[:300]}",
             "",
             "Action: Tap the link immediately to review and book manually.",
         ]
+    )
+    discord_extra = (
+        "\n**Autofill Links:** " + " | ".join(f"[Party of {s}]({u})" for s, u in sorted(party_links.items()))
+        if party_links
+        else ""
     )
     discord_payload = {
         "username": "NYC Reservation Drop Watch",
@@ -157,11 +178,12 @@ def send_notify_relay_alert(
                 "description": (
                     f"Official **{platform_upper}** Notify/waitlist email received.\n"
                     f"Subject: `{subject_line}`\n"
-                    f"[Open 1-Tap Booking Link]({deep_link})"
+                    f"[Open Direct Booking Link]({deep_link}){discord_extra}"
                 ),
                 "fields": [
                     {"name": "Venue", "value": venue_name, "inline": True},
                     {"name": "Date", "value": date_label, "inline": True},
+                    {"name": "Window", "value": f"{settings.earliest_time}–{settings.latest_time}", "inline": True},
                 ],
                 "timestamp": datetime.now(timezone.utc).isoformat(),
             }

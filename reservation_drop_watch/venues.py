@@ -93,7 +93,7 @@ def build_booking_deep_link(
     venue: VenueRule,
     dining_date: date,
     party_size: int = 2,
-    earliest_time: str = "17:30",
+    earliest_time: str = "18:00",
 ) -> str:
     """Build a pre-filled 1-tap booking URL for Resy, Tock, OpenTable, DoorDash, or SevenRooms."""
     date_str = dining_date.isoformat()
@@ -114,3 +114,21 @@ def build_booking_deep_link(
             return f"https://www.sevenrooms.com/reservations/{venue.slug}"
         return f"https://www.doordash.com/reservations/{venue.slug}"
     raise ValueError(f"Unsupported platform: {venue.platform!r}")
+
+
+def build_party_deep_links(
+    venue: VenueRule,
+    dining_date: date,
+    party_sizes: tuple[int, ...] = (2, 4, 6),
+    earliest_time: str = "18:00",
+) -> dict[int, str]:
+    """Build pre-filled 1-tap booking URLs for each requested party size (e.g. 2, 4, 6 guests)."""
+    return {
+        size: build_booking_deep_link(
+            venue=venue,
+            dining_date=dining_date,
+            party_size=size,
+            earliest_time=earliest_time,
+        )
+        for size in party_sizes
+    }

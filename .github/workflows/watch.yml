@@ -24,6 +24,9 @@ jobs:
     env:
       RES_REMINDER_MINUTES: "20,10"
       RES_REMINDER_GRACE_SECONDS: "600"
+      RES_EARLIEST_TIME: "18:00"
+      RES_LATEST_TIME: "21:00"
+      RES_PARTY_SIZES: "2,4,6"
       RES_DISCORD_WEBHOOK_URL: ${{ secrets.RES_DISCORD_WEBHOOK_URL }}
       EMAIL_ADDRESS: ${{ secrets.EMAIL_ADDRESS }}
       IMAP_PASSWORD: ${{ secrets.IMAP_PASSWORD }}
@@ -45,7 +48,7 @@ jobs:
             reservations-db-
 
       - name: Sync 31-day rolling watches across all configured NYC venues
-        run: python -m reservation_drop_watch sync-rolling-watches --days 31 --party 2 --earliest 17:30 --latest 21:30
+        run: python -m reservation_drop_watch sync-rolling-watches --days 31 --party 2 --earliest 18:00 --latest 21:00
 
       - name: Fire due staged drop reminders (T-20m / T-10m)
         run: python -m reservation_drop_watch tick
