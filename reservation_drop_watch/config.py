@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 DEFAULT_DB_PATH = Path("data/reservations.db")
 DEFAULT_VENUES_PATH = Path("config/nyc_top_venues.json")
-DEFAULT_REMINDER_MINUTES = (20, 10)
+DEFAULT_REMINDER_MINUTES = (90, 20, 10)
 DEFAULT_GRACE_SECONDS = 600
 DEFAULT_EARLIEST_TIME = "18:00"
 DEFAULT_LATEST_TIME = "21:00"
@@ -108,7 +108,7 @@ class Settings:
     ) -> "Settings":
         email_address = os.getenv("EMAIL_ADDRESS", "").strip()
         alert_email_to = os.getenv("ALERT_EMAIL_TO", "").strip() or email_address
-        reminder_raw = os.getenv("RES_REMINDER_MINUTES", "20,10")
+        reminder_raw = os.getenv("RES_REMINDER_MINUTES", "90,20,10")
         grace_raw = os.getenv("RES_REMINDER_GRACE_SECONDS", str(DEFAULT_GRACE_SECONDS))
         earliest_time = os.getenv("RES_EARLIEST_TIME", DEFAULT_EARLIEST_TIME).strip() or DEFAULT_EARLIEST_TIME
         latest_time = os.getenv("RES_LATEST_TIME", DEFAULT_LATEST_TIME).strip() or DEFAULT_LATEST_TIME

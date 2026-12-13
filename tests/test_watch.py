@@ -189,6 +189,15 @@ class RollingWatchAndReminderTests(unittest.TestCase):
         self.assertEqual(len(due_t10), 6)
         self.assertTrue(all(r.stage_minutes == 10 for r in due_t10))
 
+        # Early T-90m heads-up survives 60-70m GitHub Actions cron throttling (e.g. running at 7:59 AM for 9:00 AM drop)
+        due_t90 = self.store.find_due_reminders(
+            reminder_minutes=(90, 20, 10),
+            grace_seconds=600,
+            now_utc=datetime(2026, 7, 4, 7, 59, 0, tzinfo=NY_TZ).astimezone(timezone.utc),
+        )
+        self.assertEqual(len(due_t90), 6)
+        self.assertTrue(all(r.stage_minutes == 90 for r in due_t90))
+
     def test_notify_imap_parser_resy_tock_doordash(self) -> None:
         # 7:30 PM is inside 6-9 PM (18:00-21:00) -> accepted
         resy_msg = EmailMessage()

@@ -253,7 +253,10 @@ class ReservationStore:
             seconds_until_drop = int((watch.drop_at_utc - now).total_seconds())
             for stage in reminder_minutes:
                 trigger_at = watch.drop_at_utc - timedelta(minutes=stage)
-                window_end = trigger_at + timedelta(seconds=grace_seconds)
+                # Early heads-up stages (>= 60m) use an extended 70m grace window so GitHub Actions
+                # cron throttling (60-90m gaps) can never skip a drop before it opens.
+                effective_grace = max(grace_seconds, 4200) if stage >= 60 else grace_seconds
+                window_end = trigger_at + timedelta(seconds=effective_grace)
                 if trigger_at <= now <= window_end:
                     if not self._is_reminder_sent(watch.watch_id, stage):
                         due.append(

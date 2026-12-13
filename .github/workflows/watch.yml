@@ -22,7 +22,7 @@ jobs:
   watch:
     runs-on: ubuntu-latest
     env:
-      RES_REMINDER_MINUTES: "20,10"
+      RES_REMINDER_MINUTES: "90,20,10"
       RES_REMINDER_GRACE_SECONDS: "600"
       RES_EARLIEST_TIME: "18:00"
       RES_LATEST_TIME: "21:00"
@@ -50,7 +50,7 @@ jobs:
       - name: Sync 31-day rolling watches across all configured NYC venues
         run: python -m reservation_drop_watch sync-rolling-watches --days 31 --party 2 --earliest 18:00 --latest 21:00
 
-      - name: Fire due staged drop reminders (T-20m / T-10m)
+      - name: Fire due staged drop reminders (T-90m / T-20m / T-10m)
         run: python -m reservation_drop_watch tick
 
       - name: Poll Gmail IMAP (read-only) for official Resy, OpenTable & Tock Notify emails
