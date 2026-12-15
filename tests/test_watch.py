@@ -30,16 +30,23 @@ class VenueRulesTests(unittest.TestCase):
         self.by_id = {v.venue_id: v for v in self.venues}
 
     def test_configured_nyc_venues_and_platforms(self) -> None:
-        self.assertEqual(len(self.venues), 14)
+        self.assertEqual(len(self.venues), 16)
         resy = [v for v in self.venues if v.platform == "resy"]
         tock = [v for v in self.venues if v.platform == "tock"]
         opentable = [v for v in self.venues if v.platform == "opentable"]
         doordash = [v for v in self.venues if v.platform == "doordash"]
-        self.assertEqual(len(resy), 9)
+        self.assertEqual(len(resy), 11)
         self.assertEqual(len(tock), 1)
         self.assertEqual(len(opentable), 2)
         self.assertEqual(len(doordash), 2)
-        for added in ("the-eighty-six", "the-corner-store", "via-carota", "san-sabino"):
+        for added in (
+            "the-eighty-six",
+            "the-corner-store",
+            "via-carota",
+            "san-sabino",
+            "strakers-nyc",
+            "ambassadors-clubhouse",
+        ):
             self.assertIn(added, self.by_id)
         for removed in ("monkey-bar", "carbone", "tatiana", "per-se"):
             self.assertNotIn(removed, self.by_id)
@@ -71,6 +78,19 @@ class VenueRulesTests(unittest.TestCase):
         drop_keens = compute_drop_datetime_et(self.by_id["keens-steakhouse"], date(2026, 7, 31))
         self.assertEqual(drop_keens.date(), date(2026, 7, 1))
         self.assertEqual((drop_keens.hour, drop_keens.minute), (0, 0))
+
+        # Straker's NYC: 14d 12am ET
+        drop_strakers = compute_drop_datetime_et(self.by_id["strakers-nyc"], date(2026, 7, 20))
+        self.assertEqual(drop_strakers.date(), date(2026, 7, 6))
+        self.assertEqual((drop_strakers.hour, drop_strakers.minute), (0, 0))
+
+        # Ambassadors Clubhouse: semi-monthly (1st & 15th @ 12am ET)
+        drop_amb1 = compute_drop_datetime_et(self.by_id["ambassadors-clubhouse"], date(2026, 7, 10))
+        self.assertEqual(drop_amb1.date(), date(2026, 7, 1))
+        self.assertEqual((drop_amb1.hour, drop_amb1.minute), (0, 0))
+        drop_amb2 = compute_drop_datetime_et(self.by_id["ambassadors-clubhouse"], date(2026, 7, 24))
+        self.assertEqual(drop_amb2.date(), date(2026, 7, 15))
+        self.assertEqual((drop_amb2.hour, drop_amb2.minute), (0, 0))
 
     def test_prefilled_booking_deep_links(self) -> None:
         d = date(2026, 8, 15)
@@ -118,12 +138,12 @@ class RollingWatchAndReminderTests(unittest.TestCase):
             latest_time="21:30",
             now_utc=day1,
         )
-        # 32 dates (today + 31 days) * 14 venues = 448 watches
-        self.assertEqual(summary1["upserted"], 32 * 14)
-        self.assertEqual(summary1["total_active"], 32 * 14)
+        # 32 dates (today + 31 days) * 16 venues = 512 watches
+        self.assertEqual(summary1["upserted"], 32 * 16)
+        self.assertEqual(summary1["total_active"], 32 * 16)
         self.assertEqual(summary1["pruned"], 0)
 
-        # Advance 3 days -> 3 * 14 = 42 past watches pruned
+        # Advance 3 days -> 3 * 16 = 48 past watches pruned
         day4 = datetime(2026, 7, 4, 14, 0, tzinfo=timezone.utc)
         summary2 = self.store.sync_rolling_watches(
             venues=self.venues,
@@ -133,8 +153,8 @@ class RollingWatchAndReminderTests(unittest.TestCase):
             latest_time="21:30",
             now_utc=day4,
         )
-        self.assertEqual(summary2["pruned"], 3 * 14)
-        self.assertEqual(summary2["total_active"], 32 * 14)
+        self.assertEqual(summary2["pruned"], 3 * 16)
+        self.assertEqual(summary2["total_active"], 32 * 16)
 
     def test_staged_reminders_with_cron_jitter_grace_and_dedup(self) -> None:
         base_et = datetime(2026, 7, 4, 8, 43, 0, tzinfo=NY_TZ)

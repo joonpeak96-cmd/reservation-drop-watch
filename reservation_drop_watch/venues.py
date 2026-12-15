@@ -33,6 +33,8 @@ class VenueRule:
         time_str = f"{hour_12}:{self.release_minute:02d} {ampm} ET"
         if self.rule_type == "rolling_days":
             return f"{self.days_in_advance}d rolling @ {time_str}"
+        if self.rule_type == "semi_monthly":
+            return f"1st & 15th of month @ {time_str}"
         return f"{self.release_day_of_month}st of prior month @ {time_str}"
 
 
@@ -64,6 +66,9 @@ def compute_drop_datetime_et(venue: VenueRule, dining_date: date) -> datetime:
     """Compute timezone-aware America/New_York drop datetime for a dining date."""
     if venue.rule_type == "rolling_days":
         drop_day = dining_date - timedelta(days=venue.days_in_advance)
+    elif venue.rule_type == "semi_monthly":
+        # 1st of month releases days 1-15; 15th of month releases days 16-end of month
+        drop_day = date(dining_date.year, dining_date.month, 1 if dining_date.day <= 15 else 15)
     elif venue.rule_type == "monthly_day":
         year = dining_date.year
         month = dining_date.month - venue.months_ahead

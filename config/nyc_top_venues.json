@@ -66,6 +66,29 @@
       "aliases": ["san sabino"]
     },
     {
+      "venue_id": "strakers-nyc",
+      "name": "Straker's NYC",
+      "neighborhood": "SoHo",
+      "platform": "resy",
+      "slug": "strakers-nyc",
+      "rule_type": "rolling_days",
+      "days_in_advance": 14,
+      "release_hour": 0,
+      "release_minute": 0,
+      "aliases": ["straker's", "strakers", "straker's nyc", "strakers nyc"]
+    },
+    {
+      "venue_id": "ambassadors-clubhouse",
+      "name": "Ambassadors Clubhouse",
+      "neighborhood": "NoMad",
+      "platform": "resy",
+      "slug": "ambassadors-clubhouse",
+      "rule_type": "semi_monthly",
+      "release_hour": 0,
+      "release_minute": 0,
+      "aliases": ["ambassadors clubhouse", "ambassadors clubhouse nyc"]
+    },
+    {
       "venue_id": "torrisi",
       "name": "Torrisi",
       "neighborhood": "Nolita",
