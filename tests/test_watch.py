@@ -11,6 +11,11 @@ from pathlib import Path
 
 from reservation_drop_watch.config import NY_TZ, parse_reminder_minutes
 from reservation_drop_watch.db import ReservationStore
+from reservation_drop_watch.discord_intake import (
+    apply_discord_messages,
+    build_rules_embed_payload,
+    parse_add_command,
+)
 from reservation_drop_watch.imap_relay import parse_notify_email
 from reservation_drop_watch.link_audit import audit_venue_link
 from reservation_drop_watch.notifier import build_drop_reminder_messages
@@ -228,6 +233,26 @@ class PriorityAndCancellationImapTests(unittest.TestCase):
         self.assertIsNotNone(parsed_cc)
         assert parsed_cc is not None
         self.assertEqual(parsed_cc.venue.venue_id, "cafe-charmant")
+
+    def test_discord_intake_add_remove_and_rules_card(self) -> None:
+        entry, _ = parse_add_command("!add https://resy.com/cities/new-york-ny/venues/cote")
+        self.assertIsNotNone(entry)
+        assert entry is not None
+        self.assertEqual(entry["platform"], "resy")
+        self.assertEqual(entry["slug"], "cote")
+
+        tmp_venues = Path(self.tmpdir.name) / "venues.json"
+        tmp_venues.write_text(VENUES_PATH.read_text(encoding="utf-8"), encoding="utf-8")
+        msgs = [
+            {"id": "10", "author": {"id": "u1", "bot": False}, "content": "!add Cote | resy | cote | 30d | 10:00"},
+            {"id": "11", "author": {"id": "u2", "bot": False}, "content": "!remove Cote"},
+            {"id": "12", "author": {"id": "u1", "bot": False}, "content": "!rules"},
+        ]
+        changed, replies = apply_discord_messages(msgs, tmp_venues, allowed_user_ids=("u1",), verify_live=False)
+        self.assertTrue(changed)
+        self.assertIn("Added **Cote**", replies[0])
+        self.assertEqual(replies[1], "__POST_RULES__")  # u2 ignored by allowlist
+        json.dumps(build_rules_embed_payload(self.venues))
 
 
 if __name__ == "__main__":

@@ -10,9 +10,14 @@ on:
         required: false
         type: boolean
         default: false
+      post_rules:
+        description: "Post the bot rules & commands card to the Discord channel"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: reservation-drop-watch
@@ -28,11 +33,16 @@ jobs:
       RES_LATEST_TIME: "21:00"
       RES_PARTY_SIZES: "2,4,6"
       RES_DISCORD_WEBHOOK_URL: ${{ secrets.RES_DISCORD_WEBHOOK_URL }}
+      DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+      RES_DISCORD_CHANNEL_ID: ${{ secrets.RES_DISCORD_CHANNEL_ID }}
+      DISCORD_ALLOWED_USER_IDS: ${{ secrets.DISCORD_ALLOWED_USER_IDS }}
       EMAIL_ADDRESS: ${{ secrets.EMAIL_ADDRESS }}
       IMAP_PASSWORD: ${{ secrets.IMAP_PASSWORD }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
@@ -47,14 +57,31 @@ jobs:
           restore-keys: |
             reservations-db-
 
+      - name: Poll Discord channel for !add / !remove commands (skips cleanly if bot token unset)
+        run: python -m reservation_drop_watch poll-discord
+
+      - name: Commit & push venue updates added via Discord
+        run: |
+          if ! git diff --quiet config/nyc_top_venues.json; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add config/nyc_top_venues.json
+            git commit -m "chore(discord): update watched NYC venues"
+            git push
+          fi
+
       - name: Sync 31-day rolling watches across all configured NYC venues
         run: python -m reservation_drop_watch sync-rolling-watches --days 31 --party 2 --earliest 18:00 --latest 21:00
 
-      - name: Fire due staged drop reminders (T-90m / T-20m / T-10m)
+      - name: Fire due staged drop reminders (T-90m / T-20m / T-10m + T-5m for Top Priority)
         run: python -m reservation_drop_watch tick
 
-      - name: Poll Gmail IMAP (read-only) for official Resy, OpenTable & Tock Notify emails
+      - name: Poll Gmail IMAP (read-only) for official cancellation / Notify emails
         run: python -m reservation_drop_watch poll-imap
+
+      - name: Post rules & commands card to Discord (manual dispatch)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.post_rules == true }}
+        run: python -m reservation_drop_watch post-rules
 
       - name: Send live test alert (manual dispatch)
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.send_test_alert == true }}

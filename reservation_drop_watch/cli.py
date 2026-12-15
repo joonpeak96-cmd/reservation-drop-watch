@@ -10,6 +10,7 @@ from pathlib import Path
 
 from .config import Settings
 from .db import ReservationStore
+from .discord_intake import poll_discord_commands, post_rules_to_discord
 from .imap_relay import poll_gmail_imap_readonly
 from .link_audit import run_daily_link_audit
 from .notifier import send_drop_reminder, send_test_alert
@@ -48,6 +49,8 @@ def build_parser() -> argparse.ArgumentParser:
     audit_p = sub.add_parser("audit-links", help="Audit all venue booking links for dead URLs or platform switches")
     audit_p.add_argument("--offline", action="store_true", help="Only check platform host rules without HTTP calls")
     audit_p.add_argument("--no-notify", action="store_true", help="Do not send Discord/Gmail alerts on failure")
+    sub.add_parser("poll-discord", help="Poll Discord channel for !add/!remove/!list/!rules commands")
+    sub.add_parser("post-rules", help="Post formatted bot rules & commands card into Discord channel")
     sub.add_parser("send-test-alert", help="Send a live verification alert to Discord and Gmail SMTP")
 
     return parser
@@ -166,6 +169,16 @@ def main(argv: list[str] | None = None) -> int:
             )
             print(json.dumps(summary, indent=2))
             return 0 if summary["issues_found"] == 0 else 2
+
+        if args.command == "poll-discord":
+            summary = poll_discord_commands(settings=settings, store=store)
+            print(json.dumps(summary, indent=2))
+            return 0
+
+        if args.command == "post-rules":
+            ok = post_rules_to_discord(settings=settings, venues=venues)
+            print(json.dumps({"posted": ok, "venue_count": len(venues)}, indent=2))
+            return 0 if ok else 1
 
         if args.command == "send-test-alert":
             watches = store.list_watches()

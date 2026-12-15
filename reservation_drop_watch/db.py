@@ -45,6 +45,11 @@ CREATE TABLE IF NOT EXISTS imap_processed (
     processed_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_watches_dining_date ON watches(dining_date);
 CREATE INDEX IF NOT EXISTS idx_watches_drop_at_utc ON watches(drop_at_utc);
 """
@@ -336,3 +341,14 @@ class ReservationStore:
 
     def format_drop_et(self, dt_utc: datetime) -> str:
         return dt_utc.astimezone(NY_TZ).strftime("%Y-%m-%d %I:%M %p %Z")
+
+    def get_meta(self, key: str) -> str:
+        row = self.conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+        return str(row["value"]) if row else ""
+
+    def set_meta(self, key: str, value: str) -> None:
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (key, value),
+            )

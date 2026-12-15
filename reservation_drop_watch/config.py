@@ -91,6 +91,9 @@ class Settings:
     latest_time: str
     party_sizes: tuple[int, ...]
     discord_webhook_url: str
+    discord_bot_token: str
+    discord_channel_id: str
+    discord_allowed_user_ids: tuple[str, ...]
     email_address: str
     imap_password: str
     alert_email_to: str
@@ -114,6 +117,9 @@ class Settings:
         latest_time = os.getenv("RES_LATEST_TIME", DEFAULT_LATEST_TIME).strip() or DEFAULT_LATEST_TIME
         party_sizes_raw = os.getenv("RES_PARTY_SIZES", "2,4,6")
 
+        allowed_users_raw = os.getenv("DISCORD_ALLOWED_USER_IDS", "")
+        allowed_users = tuple(u.strip() for u in allowed_users_raw.split(",") if u.strip())
+
         return cls(
             db_path=db_path or Path(os.getenv("RES_DB_PATH", str(DEFAULT_DB_PATH))),
             venues_path=venues_path or Path(os.getenv("RES_VENUES_PATH", str(DEFAULT_VENUES_PATH))),
@@ -123,6 +129,9 @@ class Settings:
             latest_time=latest_time,
             party_sizes=parse_party_sizes(party_sizes_raw),
             discord_webhook_url=os.getenv("RES_DISCORD_WEBHOOK_URL", "").strip(),
+            discord_bot_token=os.getenv("DISCORD_BOT_TOKEN", "").strip(),
+            discord_channel_id=os.getenv("RES_DISCORD_CHANNEL_ID", "").strip(),
+            discord_allowed_user_ids=allowed_users,
             email_address=email_address,
             imap_password=os.getenv("IMAP_PASSWORD", "").strip(),
             alert_email_to=alert_email_to,
