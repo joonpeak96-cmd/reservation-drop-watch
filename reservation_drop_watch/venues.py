@@ -26,6 +26,12 @@ class VenueRule:
     months_ahead: int = 1
     aliases: tuple[str, ...] = ()
     booking_url: str = ""
+    priority: str = "normal"
+    website_url: str = ""
+
+    @property
+    def is_top_priority(self) -> bool:
+        return self.priority.lower() == "top"
 
     def describe_rule(self) -> str:
         hour_12 = self.release_hour % 12 or 12
@@ -57,6 +63,8 @@ def load_venues(venues_path: Path) -> list[VenueRule]:
                 months_ahead=int(item.get("months_ahead", 1)),
                 aliases=tuple(str(a).strip().lower() for a in item.get("aliases", [])),
                 booking_url=str(item.get("booking_url", "")).strip(),
+                priority=str(item.get("priority", "normal")).strip().lower(),
+                website_url=str(item.get("website_url", "")).strip(),
             )
         )
     return venues

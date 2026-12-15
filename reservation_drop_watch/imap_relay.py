@@ -1,4 +1,4 @@
-"""Read-only Gmail IMAP relay for official Resy, OpenTable, and Tock Notify emails."""
+"""Read-only Gmail IMAP relay strictly for official cancellation / Notify table openings."""
 
 from __future__ import annotations
 
@@ -20,15 +20,48 @@ PLATFORM_SENDER_DOMAINS: dict[str, tuple[str, ...]] = {
     "resy": ("resy.com",),
     "opentable": ("opentable.com",),
     "tock": ("exploretock.com", "tockhq.com"),
-    "doordash": ("doordash.com", "sevenrooms.com", "the86.nyc", "thecornerstoresoho.com"),
+    "doordash": (
+        "doordash.com",
+        "sevenrooms.com",
+        "the86.nyc",
+        "thecornerstoresoho.com",
+        "cafecharmantnyc.com",
+        "oresh.com",
+    ),
     "sevenrooms": ("sevenrooms.com",),
 }
 
-NOTIFY_KEYWORDS = re.compile(
-    r"\b(notify|table\s+is\s+available|tables?\s+available|spots?\s+available|"
-    r"just\s+opened|cancellation|waitlist|reservation\s+available|book\s+now|"
-    r"available\s+for\s+you|open\s+table\s+alert)\b",
+# Only genuine Notify / cancellation / waitlist table-opening alerts
+NOTIFY_CANCELLATION_KEYWORDS = re.compile(
+    r"\b(resy\s+notify|notify\s+alert|table\s+is\s+available|tables?\s+available|"
+    r"table\s+just\s+opened|just\s+opened|spots?\s+available|spot\s+opened|"
+    r"waitlist\s+(spot|table|opening|available)|reservation\s+available|"
+    r"available\s+for\s+you|open\s+table\s+alert|new\s+availability|cancellation\s+opening)\b",
     re.IGNORECASE,
+)
+
+# Strictly exclude the user's OWN reservation confirmations, reminders, receipts, and self-cancellations
+SELF_BOOKING_EXCLUSION_PATTERN = re.compile(
+    r"(\byour\s+reservation\s+(is\s+confirmed|at\b|has\s+been\s+cancel|was\s+cancel|reminder)\b|"
+    r"\breservation\s+confirmed\b|\bbooking\s+confirmed\b|\bconfirmation\s*(#|number|code)\b|"
+    r"\bwe\s+look\s+forward\s+to\s+seeing\s+you\b|\bupcoming\s+reservation\b|"
+    r"\byou\s+cancel(?:ed|led)\s+your\s+reservation\b|\bhow\s+was\s+your\b|"
+    r"\brate\s+your\s+experience\b|\bthank\s+you\s+for\s+dining\b|\bwelcome\s+to\s+resy\b|"
+    r"\bverify\s+your\s+email\b|\byour\s+receipt\b)",
+    re.IGNORECASE,
+)
+
+SELF_ALERT_SUBJECT_PREFIXES: tuple[str, ...] = (
+    "[drop in",
+    "[test alert]",
+    "[link audit",
+    "[resy notify]",
+    "[opentable notify]",
+    "[tock notify]",
+    "[doordash notify]",
+    "[sevenrooms notify]",
+    "🚨 [top priority]",
+    "🔥 [cancellation",
 )
 
 URL_PATTERN = re.compile(r"https?://[^\s<>\"'\)\]]+", re.IGNORECASE)
@@ -56,7 +89,6 @@ def _hhmm_to_minutes(hhmm: str) -> int:
 
 def _extract_times_minutes(text: str) -> list[int]:
     """Extract explicit dining times from Notify email text as minutes since midnight."""
-    # Strip URLs first so query params like dateTime=... don't pollute time detection
     cleaned = URL_PATTERN.sub(" ", text or "")
     times: list[int] = []
     for hour_s, min_s, ampm in TIME_12H_PATTERN.findall(cleaned):
@@ -108,10 +140,14 @@ def _decode_header_str(value: str | None) -> str:
     return "".join(parts).strip()
 
 
+def _extract_email_addr(raw: str) -> str:
+    m = re.search(r"([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+)", raw or "")
+    return m.group(1).lower() if m else ""
+
+
 def _extract_domain(raw: str) -> str:
     val = (raw or "").strip().lower()
     if "@" in val and "://" not in val:
-        # Handle "Resy Notify <notify@resy.com>"
         m = re.search(r"@([a-z0-9.-]+)", val)
         domain = m.group(1) if m else ""
     else:
@@ -180,24 +216,40 @@ def parse_notify_email(
     reference_date: date | None = None,
     earliest_time: str = "18:00",
     latest_time: str = "21:00",
+    own_email_address: str = "",
 ) -> ParsedNotifyEmail | None:
-    """Parse an official Resy/OpenTable/Tock/DoorDash Notify email within the dining time window."""
+    """Parse ONLY genuine cancellation/Notify table-opening emails; ignore own bookings & self-sent alerts."""
     sender = _decode_header_str(msg.get("From"))
+    subject = _decode_header_str(msg.get("Subject"))
+
+    # Never relay self-sent emails or our own automated alert emails
+    if own_email_address and _extract_email_addr(sender) == own_email_address.strip().lower():
+        return None
+    subj_lower = subject.strip().lower()
+    if any(subj_lower.startswith(prefix) for prefix in SELF_ALERT_SUBJECT_PREFIXES):
+        return None
+
     platform = detect_platform_from_sender(sender)
     if platform is None:
         return None
 
-    subject = _decode_header_str(msg.get("Subject"))
     body = _extract_text(msg)
     combined = f"{subject}\n{body}"
 
-    if not NOTIFY_KEYWORDS.search(combined):
+    # Ignore personal booking confirmations, upcoming reminders, receipts, and self-cancellations
+    if SELF_BOOKING_EXCLUSION_PATTERN.search(combined):
+        return None
+
+    # Require explicit cancellation / Notify table-available language
+    if not NOTIFY_CANCELLATION_KEYWORDS.search(combined):
         return None
 
     lower_combined = combined.lower()
     matched_venue: VenueRule | None = None
     for venue in venues:
-        if venue.platform != platform:
+        # DoorDash & SevenRooms share backend domains, so allow cross-matching between them
+        compatible = venue.platform == platform or {venue.platform, platform}.issubset({"doordash", "sevenrooms"})
+        if not compatible:
             continue
         names = (venue.name.lower(),) + venue.aliases
         if any(alias and alias in lower_combined for alias in names):
@@ -227,7 +279,7 @@ def parse_notify_email(
     snippet = re.sub(r"\s+", " ", body).strip()[:300]
     return ParsedNotifyEmail(
         message_id=msg_id,
-        platform=platform,
+        platform=matched_venue.platform,
         venue=matched_venue,
         dining_date=dining_date_str,
         sender=sender,
@@ -242,7 +294,7 @@ def poll_gmail_imap_readonly(
     store: ReservationStore,
     venues: list[VenueRule],
 ) -> dict[str, int]:
-    """Poll Gmail INBOX strictly read-only for official Resy/OpenTable/Tock Notify emails."""
+    """Poll Gmail INBOX strictly read-only for official cancellation / Notify table-opening emails."""
     if not (settings.email_address and settings.imap_password):
         return {"scanned": 0, "relayed": 0, "skipped": 0}
 
@@ -279,6 +331,7 @@ def poll_gmail_imap_readonly(
                 venues,
                 earliest_time=settings.earliest_time,
                 latest_time=settings.latest_time,
+                own_email_address=settings.email_address,
             )
             if parsed is None:
                 store.mark_imap_processed(
@@ -290,14 +343,9 @@ def poll_gmail_imap_readonly(
                 )
                 continue
 
-            # Prefer pre-filled watch deep link if an active watch matches the venue & date
             active_watch = store.has_active_watch(parsed.venue.venue_id, parsed.dining_date)
             final_link = parsed.deep_link or (active_watch.booking_url if active_watch else "")
-            target_d = (
-                date.fromisoformat(parsed.dining_date)
-                if parsed.dining_date
-                else date.today()
-            )
+            target_d = date.fromisoformat(parsed.dining_date) if parsed.dining_date else date.today()
             party_links = build_party_deep_links(
                 parsed.venue,
                 target_d,
@@ -315,6 +363,7 @@ def poll_gmail_imap_readonly(
                 deep_link=final_link,
                 snippet=parsed.snippet,
                 party_links=party_links,
+                is_top_priority=parsed.venue.is_top_priority,
             )
             store.mark_imap_processed(
                 message_id=msg_id,

@@ -8,9 +8,9 @@ Zero-dependency **Python 3.12** human-in-the-loop watcher for **14 hard-to-get N
 
 | Platform | Venues & `America/New_York` Release Rules |
 | --- | --- |
-| **Resy (10)** | **4 Charles Prime Rib** (21d 9am ET), **Torrisi** (30d 10am ET), **Via Carota** (30d 10am ET), **Straker's NYC** (14d 12am ET), **Ambassadors Clubhouse** (1st & 15th 12am ET), **I Sodi** (14d 12am ET), **L'Artusi** (14d 9am ET), **Lilia** (30d 10am ET), **Bungalow** (20d 11am ET), **Keens Steakhouse** (30d 12am ET) |
-| **DoorDash Reservations (2)** | **The Eighty Six** (14d 9am ET), **The Corner Store** (14d 10am ET) |
-| **OpenTable (2)** | **Don Angie** (7d 9am ET), **San Sabino** (30d 9am ET) |
+| **Resy (11)** | **🚨 4 Charles Prime Rib [TOP PRIORITY]** (21d 9am ET), **The Four Horsemen** (30d 7am ET), **Torrisi** (30d 10am ET), **Via Carota** (30d 10am ET), **Straker's NYC** (14d 12am ET), **Ambassadors Clubhouse** (1st & 15th 12am ET), **I Sodi** (14d 12am ET), **L'Artusi** (14d 9am ET), **Lilia** (30d 10am ET), **Bungalow** (20d 11am ET), **Keens Steakhouse** (30d 12am ET) |
+| **DoorDash Reservations (4)** | **Cafe Charmant** (7d 9am ET), **Or'esh** (7d 10am ET), **The Eighty Six** (14d 9am ET), **The Corner Store** (14d 10am ET) |
+| **OpenTable (3)** | **Don Angie** (7d 9am ET), **Una Pizza Napoletana** (14d 9am ET), **San Sabino** (30d 9am ET) |
 | **SevenRooms (1)** | **Semma** (15d 9am ET) |
 | **Tock (1)** | **Atomix** (1st of month 3pm ET) |
 

@@ -1,0 +1,28 @@
+name: Daily Reservation Link Audit
+
+on:
+  schedule:
+    - cron: "0 12 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit-links:
+    runs-on: ubuntu-latest
+    env:
+      RES_DISCORD_WEBHOOK_URL: ${{ secrets.RES_DISCORD_WEBHOOK_URL }}
+      EMAIL_ADDRESS: ${{ secrets.EMAIL_ADDRESS }}
+      IMAP_PASSWORD: ${{ secrets.IMAP_PASSWORD }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Audit all 20 NYC venue booking links and platform embeds
+        run: python -m reservation_drop_watch audit-links

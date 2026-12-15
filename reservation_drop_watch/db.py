@@ -238,12 +238,15 @@ class ReservationStore:
         reminder_minutes: tuple[int, ...],
         grace_seconds: int = 600,
         now_utc: datetime | None = None,
+        top_priority_venue_ids: set[str] | None = None,
+        top_priority_extra_minutes: tuple[int, ...] = (5,),
     ) -> list[DueReminder]:
         """Find staged reminders whose trigger window [target_time, target_time + grace] contains now."""
         now = now_utc or datetime.now(timezone.utc)
         if now.tzinfo is None:
             now = now.replace(tzinfo=timezone.utc)
 
+        top_ids = top_priority_venue_ids or set()
         due: list[DueReminder] = []
         watches = self.list_watches()
         for watch in watches:
@@ -251,7 +254,12 @@ class ReservationStore:
             if now >= watch.drop_at_utc:
                 continue
             seconds_until_drop = int((watch.drop_at_utc - now).total_seconds())
-            for stage in reminder_minutes:
+            stages = (
+                tuple(sorted(set(reminder_minutes) | set(top_priority_extra_minutes), reverse=True))
+                if watch.venue_id in top_ids
+                else reminder_minutes
+            )
+            for stage in stages:
                 trigger_at = watch.drop_at_utc - timedelta(minutes=stage)
                 # Early heads-up stages (>= 60m) use an extended 70m grace window so GitHub Actions
                 # cron throttling (60-90m gaps) can never skip a drop before it opens.
@@ -266,7 +274,15 @@ class ReservationStore:
                                 seconds_until_drop=seconds_until_drop,
                             )
                         )
-        due.sort(key=lambda r: (r.watch.drop_at_utc, r.stage_minutes, r.watch.venue_name))
+        # Always deliver TOP PRIORITY venues (e.g. 4 Charles Prime Rib) first!
+        due.sort(
+            key=lambda r: (
+                0 if r.watch.venue_id in top_ids else 1,
+                r.watch.drop_at_utc,
+                r.stage_minutes,
+                r.watch.venue_name,
+            )
+        )
         return due
 
     def list_upcoming_drops(self, limit: int = 20, now_utc: datetime | None = None) -> list[WatchRecord]:

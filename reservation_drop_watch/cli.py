@@ -11,6 +11,7 @@ from pathlib import Path
 from .config import Settings
 from .db import ReservationStore
 from .imap_relay import poll_gmail_imap_readonly
+from .link_audit import run_daily_link_audit
 from .notifier import send_drop_reminder, send_test_alert
 from .venues import build_party_deep_links, load_venues
 
@@ -43,7 +44,10 @@ def build_parser() -> argparse.ArgumentParser:
     tick_p = sub.add_parser("tick", help="Check and fire due staged drop reminders")
     tick_p.add_argument("--dry-run", action="store_true", help="Report due reminders without sending alerts")
 
-    sub.add_parser("poll-imap", help="Poll Gmail IMAP read-only for official Resy/OpenTable/Tock Notify emails")
+    sub.add_parser("poll-imap", help="Poll Gmail IMAP read-only for official cancellation/Notify emails")
+    audit_p = sub.add_parser("audit-links", help="Audit all venue booking links for dead URLs or platform switches")
+    audit_p.add_argument("--offline", action="store_true", help="Only check platform host rules without HTTP calls")
+    audit_p.add_argument("--no-notify", action="store_true", help="Do not send Discord/Gmail alerts on failure")
     sub.add_parser("send-test-alert", help="Send a live verification alert to Discord and Gmail SMTP")
 
     return parser
@@ -91,14 +95,17 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.command == "tick":
             venues_by_id = {v.venue_id: v for v in venues}
+            top_ids = {v.venue_id for v in venues if v.is_top_priority}
             due = store.find_due_reminders(
                 reminder_minutes=settings.reminder_minutes,
                 grace_seconds=settings.reminder_grace_seconds,
+                top_priority_venue_ids=top_ids,
             )
             sent_count = 0
             details: list[dict] = []
             for rem in due:
                 venue_rule = venues_by_id.get(rem.watch.venue_id)
+                is_top = bool(venue_rule and venue_rule.is_top_priority)
                 party_links = (
                     build_party_deep_links(
                         venue=venue_rule,
@@ -111,7 +118,12 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 channels: list[str] = []
                 if not args.dry_run:
-                    channels = send_drop_reminder(settings, rem, party_links=party_links)
+                    channels = send_drop_reminder(
+                        settings,
+                        rem,
+                        party_links=party_links,
+                        is_top_priority=is_top,
+                    )
                     if channels:
                         store.mark_reminder_sent(rem.watch.watch_id, rem.stage_minutes, channels)
                         sent_count += 1
@@ -119,6 +131,7 @@ def main(argv: list[str] | None = None) -> int:
                     {
                         "watch_id": rem.watch.watch_id,
                         "venue": rem.watch.venue_name,
+                        "top_priority": is_top,
                         "dining_date": rem.watch.dining_date,
                         "stage_minutes": rem.stage_minutes,
                         "drop_at_et": rem.watch.drop_at_et,
@@ -143,6 +156,16 @@ def main(argv: list[str] | None = None) -> int:
             summary = poll_gmail_imap_readonly(settings, store, venues)
             print(json.dumps(summary, indent=2))
             return 0
+
+        if args.command == "audit-links":
+            summary = run_daily_link_audit(
+                settings=settings,
+                venues=venues,
+                check_live=not args.offline,
+                notify_on_issues=not args.no_notify,
+            )
+            print(json.dumps(summary, indent=2))
+            return 0 if summary["issues_found"] == 0 else 2
 
         if args.command == "send-test-alert":
             watches = store.list_watches()

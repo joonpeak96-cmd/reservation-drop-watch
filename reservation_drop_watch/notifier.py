@@ -6,6 +6,7 @@ import json
 import smtplib
 from datetime import datetime, timezone
 from email.message import EmailMessage
+from typing import Sequence
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -61,23 +62,25 @@ def _format_countdown(seconds: int) -> str:
 def build_drop_reminder_messages(
     reminder: DueReminder,
     party_links: dict[int, str] | None = None,
+    is_top_priority: bool = False,
 ) -> tuple[str, str, dict]:
     watch = reminder.watch
     countdown = _format_countdown(reminder.seconds_until_drop)
     platform_upper = watch.platform.upper()
     links = party_links or {watch.party_size: watch.booking_url}
     party_summary = "/".join(str(s) for s in sorted(links))
+    priority_prefix = "🚨 [TOP PRIORITY] " if is_top_priority else ""
 
     subject = (
-        f"[DROP IN T-{reminder.stage_minutes}m] {watch.venue_name} ({platform_upper}) — "
+        f"{priority_prefix}[DROP IN T-{reminder.stage_minutes}m] {watch.venue_name} ({platform_upper}) — "
         f"Dining {watch.dining_date} (Party {party_summary}, {watch.earliest_time}–{watch.latest_time})"
     )
     link_lines = [f"  Party of {size}: {url}" for size, url in sorted(links.items())]
     body = "\n".join(
         [
-            f"Human-in-the-Loop Reservation Drop Reminder (T-{reminder.stage_minutes}m)",
+            f"{priority_prefix}Human-in-the-Loop Reservation Drop Reminder (T-{reminder.stage_minutes}m)",
             "=" * 64,
-            f"Venue:           {watch.venue_name}",
+            f"Venue:           {watch.venue_name}" + ("  [TOP PRIORITY]" if is_top_priority else ""),
             f"Platform:        {platform_upper}",
             f"Dining Date:     {watch.dining_date}",
             f"Target Window:   {watch.earliest_time}–{watch.latest_time} (6:00 PM – 9:00 PM)",
@@ -91,12 +94,12 @@ def build_drop_reminder_messages(
     )
 
     discord_links = " | ".join(f"[Party of {size}]({url})" for size, url in sorted(links.items()))
-    color = 0xE74C3C if reminder.stage_minutes <= 10 else 0xF39C12
-    discord_payload = {
+    color = 0xFF0000 if is_top_priority else (0xE74C3C if reminder.stage_minutes <= 10 else 0xF39C12)
+    discord_payload: dict = {
         "username": "NYC Reservation Drop Watch",
         "embeds": [
             {
-                "title": f"[T-{reminder.stage_minutes}m DROP] {watch.venue_name} ({platform_upper})",
+                "title": f"{priority_prefix}[T-{reminder.stage_minutes}m DROP] {watch.venue_name} ({platform_upper})",
                 "url": watch.booking_url,
                 "color": color,
                 "description": (
@@ -113,6 +116,8 @@ def build_drop_reminder_messages(
             }
         ],
     }
+    if is_top_priority:
+        discord_payload["content"] = f"@here 🚨 **TOP PRIORITY DROP:** {watch.venue_name} in T-{reminder.stage_minutes}m!"
     return subject, body, discord_payload
 
 
@@ -120,8 +125,13 @@ def send_drop_reminder(
     settings: Settings,
     reminder: DueReminder,
     party_links: dict[int, str] | None = None,
+    is_top_priority: bool = False,
 ) -> list[str]:
-    subject, body, discord_payload = build_drop_reminder_messages(reminder, party_links=party_links)
+    subject, body, discord_payload = build_drop_reminder_messages(
+        reminder,
+        party_links=party_links,
+        is_top_priority=is_top_priority,
+    )
     channels: list[str] = []
     if settings.discord_webhook_url and _post_discord_webhook(settings.discord_webhook_url, discord_payload):
         channels.append("discord")
@@ -140,16 +150,20 @@ def send_notify_relay_alert(
     deep_link: str,
     snippet: str,
     party_links: dict[int, str] | None = None,
+    is_top_priority: bool = False,
 ) -> list[str]:
     platform_upper = platform.upper()
     date_label = dining_date or "Check Email"
-    alert_subject = f"[{platform_upper} NOTIFY] {venue_name} — Cancellation / Table Available ({date_label})"
+    priority_prefix = "🚨 [TOP PRIORITY] " if is_top_priority else ""
+    alert_subject = (
+        f"{priority_prefix}🔥 [CANCELLATION / TABLE AVAILABLE] {venue_name} ({platform_upper}) — {date_label}"
+    )
     extra_lines = [f"  Party of {size}: {url}" for size, url in sorted((party_links or {}).items())]
     body = "\n".join(
         [
-            f"Urgent {platform_upper} Notify Cancellation Relay (Read-Only Gmail IMAP)",
+            f"{priority_prefix}🔥 CANCELLATION / TABLE OPENED ({platform_upper} Notify Relay)",
             "=" * 64,
-            f"Venue:           {venue_name}",
+            f"Venue:           {venue_name}" + ("  [TOP PRIORITY]" if is_top_priority else ""),
             f"Platform:        {platform_upper}",
             f"Matched Date:    {date_label}",
             f"Target Window:   {settings.earliest_time}–{settings.latest_time}",
@@ -160,7 +174,7 @@ def send_notify_relay_alert(
             "",
             f"Excerpt: {snippet[:300]}",
             "",
-            "Action: Tap the link immediately to review and book manually.",
+            "Action: Tap the link immediately — someone canceled and a table is open now!",
         ]
     )
     discord_extra = (
@@ -168,15 +182,18 @@ def send_notify_relay_alert(
         if party_links
         else ""
     )
-    discord_payload = {
+    discord_payload: dict = {
         "username": "NYC Reservation Drop Watch",
+        "content": (
+            f"@here {priority_prefix}🔥 **CANCELLATION / TABLE OPENED** at **{venue_name}** ({date_label})!"
+        ),
         "embeds": [
             {
-                "title": f"[{platform_upper} NOTIFY] {venue_name} Table Opened!",
+                "title": f"{priority_prefix}🔥 [TABLE AVAILABLE] {venue_name} ({platform_upper})",
                 "url": deep_link,
-                "color": 0x2ECC71,
+                "color": 0xFF0000 if is_top_priority else 0x2ECC71,
                 "description": (
-                    f"Official **{platform_upper}** Notify/waitlist email received.\n"
+                    f"Someone canceled — official **{platform_upper}** Notify/waitlist table opened!\n"
                     f"Subject: `{subject_line}`\n"
                     f"[Open Direct Booking Link]({deep_link}){discord_extra}"
                 ),
@@ -197,6 +214,48 @@ def send_notify_relay_alert(
     return channels
 
 
+def send_link_audit_alert(
+    settings: Settings,
+    failures: Sequence[object],
+    total_venues: int,
+) -> list[str]:
+    """Alert Discord + Gmail when the daily reservation link audit finds broken or drifted links."""
+    subject = f"[LINK AUDIT ALERT] {len(failures)}/{total_venues} reservation link(s) need attention"
+    lines = [
+        "Daily Reservation Link Audit — Issues Detected",
+        "=" * 64,
+        f"Audited Venues: {total_venues} | Failed: {len(failures)}",
+        "",
+    ]
+    embed_fields: list[dict] = []
+    for f in failures:
+        venue_name = getattr(f, "venue_name", "Unknown")
+        platform = getattr(f, "platform", "")
+        issues = "; ".join(getattr(f, "issues", ()))
+        lines.append(f"- {venue_name} ({platform}): {issues}")
+        embed_fields.append({"name": f"{venue_name} ({platform})", "value": issues[:1000], "inline": False})
+
+    body = "\n".join(lines)
+    discord_payload = {
+        "username": "NYC Reservation Drop Watch",
+        "embeds": [
+            {
+                "title": f"[LINK AUDIT ALERT] {len(failures)} venue link(s) need updating",
+                "color": 0xE67E22,
+                "description": "The daily booking-link audit detected broken links or platform changes:",
+                "fields": embed_fields[:10],
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            }
+        ],
+    }
+    channels: list[str] = []
+    if settings.discord_webhook_url and _post_discord_webhook(settings.discord_webhook_url, discord_payload):
+        channels.append("discord")
+    if settings.email_address and settings.imap_password and _send_gmail_smtp(settings, subject, body):
+        channels.append("gmail_smtp")
+    return channels
+
+
 def send_test_alert(
     settings: Settings,
     venue_count: int,
@@ -211,9 +270,9 @@ def send_test_alert(
             "reservation-drop-watch — Live Human-in-the-Loop Alert Test",
             "=" * 64,
             f"Timestamp (ET):  {now_local}",
-            f"NYC Venues:      {venue_count} (Resy / Tock / OpenTable)",
+            f"NYC Venues:      {venue_count} (4 Charles Prime Rib = TOP PRIORITY)",
             f"Active Watches:  {active_watches} rolling date watches",
-            f"Reminder Stages: {stages} (grace={settings.reminder_grace_seconds}s)",
+            f"Reminder Stages: {stages} (+ T-5m for Top Priority, grace={settings.reminder_grace_seconds}s)",
             f"Next Drop:       {next_drop_summary}",
             "",
             "Status: Discord webhook & Gmail SMTP alerting pipeline is operational.",
@@ -227,7 +286,7 @@ def send_test_alert(
                 "color": 0x2ECC71,
                 "description": (
                     "Manual `workflow_dispatch` test alert succeeded.\n"
-                    "Mode: strictly human-in-the-loop (countdowns, 1-tap deep links, read-only IMAP Notify relay)."
+                    "Mode: strictly human-in-the-loop (countdowns, 1-tap deep links, cancellation Notify relay)."
                 ),
                 "fields": [
                     {"name": "Tracked NYC Venues", "value": str(venue_count), "inline": True},
