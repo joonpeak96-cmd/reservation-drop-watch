@@ -100,24 +100,26 @@ def build_booking_deep_link(
     party_size: int = 2,
     earliest_time: str = "18:00",
 ) -> str:
-    """Build a pre-filled 1-tap booking URL for Resy, Tock, OpenTable, DoorDash, or SevenRooms."""
+    """Build a direct pre-filled 1-tap booking URL on Resy, OpenTable, SevenRooms, DoorDash, or Tock."""
     date_str = dining_date.isoformat()
     platform = venue.platform.lower()
     if platform == "resy":
         query = urlencode({"date": date_str, "seats": party_size})
-        return f"https://resy.com/cities/ny/{venue.slug}?{query}"
+        return f"https://resy.com/cities/new-york-ny/venues/{venue.slug}?{query}"
     if platform == "tock":
         query = urlencode({"date": date_str, "size": party_size, "time": earliest_time})
         return f"https://www.exploretock.com/{venue.slug}/search?{query}"
     if platform == "opentable":
         query = urlencode({"covers": party_size, "dateTime": f"{date_str}T{earliest_time}"})
         return f"https://www.opentable.com/r/{venue.slug}?{query}"
-    if platform in ("doordash", "sevenrooms", "direct"):
+    if platform == "sevenrooms":
+        query = urlencode({"date": date_str, "party_size": party_size, "start_time": earliest_time})
+        return f"https://www.sevenrooms.com/explore/{venue.slug}/reservations/create/search/?{query}"
+    if platform == "doordash":
         if venue.booking_url:
             return venue.booking_url
-        if platform == "sevenrooms":
-            return f"https://www.sevenrooms.com/reservations/{venue.slug}"
-        return f"https://www.doordash.com/reservations/{venue.slug}"
+        query = urlencode({"party_size": party_size, "date": date_str, "time": earliest_time})
+        return f"https://www.doordash.com/reservations/r/{venue.slug}?{query}"
     raise ValueError(f"Unsupported platform: {venue.platform!r}")
 
 

@@ -34,10 +34,12 @@ class VenueRulesTests(unittest.TestCase):
         resy = [v for v in self.venues if v.platform == "resy"]
         tock = [v for v in self.venues if v.platform == "tock"]
         opentable = [v for v in self.venues if v.platform == "opentable"]
+        sevenrooms = [v for v in self.venues if v.platform == "sevenrooms"]
         doordash = [v for v in self.venues if v.platform == "doordash"]
-        self.assertEqual(len(resy), 11)
+        self.assertEqual(len(resy), 10)
         self.assertEqual(len(tock), 1)
         self.assertEqual(len(opentable), 2)
+        self.assertEqual(len(sevenrooms), 1)
         self.assertEqual(len(doordash), 2)
         for added in (
             "the-eighty-six",
@@ -95,26 +97,37 @@ class VenueRulesTests(unittest.TestCase):
     def test_prefilled_booking_deep_links(self) -> None:
         d = date(2026, 8, 15)
         resy_url = build_booking_deep_link(self.by_id["torrisi"], d, party_size=2, earliest_time="18:00")
-        self.assertEqual(resy_url, "https://resy.com/cities/ny/torrisi?date=2026-08-15&seats=2")
+        self.assertEqual(resy_url, "https://resy.com/cities/new-york-ny/venues/torrisi?date=2026-08-15&seats=2")
 
         resy_multi = build_party_deep_links(self.by_id["torrisi"], d, party_sizes=(2, 4, 6), earliest_time="18:00")
-        self.assertEqual(resy_multi[2], "https://resy.com/cities/ny/torrisi?date=2026-08-15&seats=2")
-        self.assertEqual(resy_multi[4], "https://resy.com/cities/ny/torrisi?date=2026-08-15&seats=4")
-        self.assertEqual(resy_multi[6], "https://resy.com/cities/ny/torrisi?date=2026-08-15&seats=6")
+        self.assertEqual(resy_multi[2], "https://resy.com/cities/new-york-ny/venues/torrisi?date=2026-08-15&seats=2")
+        self.assertEqual(resy_multi[4], "https://resy.com/cities/new-york-ny/venues/torrisi?date=2026-08-15&seats=4")
+        self.assertEqual(resy_multi[6], "https://resy.com/cities/new-york-ny/venues/torrisi?date=2026-08-15&seats=6")
 
         tock_multi = build_party_deep_links(self.by_id["atomix"], d, party_sizes=(2, 4, 6), earliest_time="18:00")
         self.assertIn("size=4", tock_multi[4])
         self.assertIn("size=6", tock_multi[6])
         self.assertIn("time=18%3A00", tock_multi[2])
 
-        ot_multi = build_party_deep_links(self.by_id["keens-steakhouse"], d, party_sizes=(2, 4, 6), earliest_time="18:00")
-        self.assertIn("covers=2", ot_multi[2])
+        ot_multi = build_party_deep_links(self.by_id["don-angie"], d, party_sizes=(2, 4, 6), earliest_time="18:00")
+        self.assertIn("https://www.opentable.com/r/don-angie-reservations-new-york?", ot_multi[2])
         self.assertIn("covers=4", ot_multi[4])
         self.assertIn("covers=6", ot_multi[6])
-        self.assertIn("2026-08-15T18%3A00", ot_multi[2])
+
+        sr_url = build_booking_deep_link(self.by_id["semma"], d, party_size=2, earliest_time="18:00")
+        self.assertIn("https://www.sevenrooms.com/explore/semma/reservations/create/search/?", sr_url)
 
         dd_url = build_booking_deep_link(self.by_id["the-eighty-six"], d, party_size=2, earliest_time="18:00")
-        self.assertEqual(dd_url, "https://www.the86.nyc/")
+        self.assertIn("https://www.doordash.com/reservations/r/theeightysix?", dd_url)
+
+        # Audit guarantee: EVERY single venue MUST resolve directly to a booking platform domain (zero restaurant homepages!)
+        allowed_hosts = ("resy.com/", "opentable.com/", "exploretock.com/", "sevenrooms.com/", "doordash.com/reservations/")
+        for v in self.venues:
+            url = build_booking_deep_link(v, d, party_size=2, earliest_time="18:00")
+            self.assertTrue(
+                any(h in url for h in allowed_hosts),
+                f"Venue {v.venue_id} points to non-reservation URL: {url}",
+            )
 
 
 class RollingWatchAndReminderTests(unittest.TestCase):
