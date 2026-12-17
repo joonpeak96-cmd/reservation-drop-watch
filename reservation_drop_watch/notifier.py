@@ -4,34 +4,83 @@ from __future__ import annotations
 
 import json
 import smtplib
-from datetime import datetime, timezone
+import sys
+import time
+from datetime import date, datetime, timezone
 from email.message import EmailMessage
 from typing import Sequence
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from .config import NY_TZ, Settings
-from .db import DueReminder
+from .db import DueReminder, WatchRecord
 
 
-def _post_discord_webhook(webhook_url: str, payload: dict, timeout: int = 15) -> bool:
+def _post_discord_webhook(webhook_url: str, payload: dict, timeout: int = 15, max_retries: int = 2) -> bool:
     if not webhook_url:
         return False
     body = json.dumps(payload).encode("utf-8")
-    req = Request(
-        webhook_url,
-        data=body,
-        headers={
-            "Content-Type": "application/json",
-            "User-Agent": "reservation-drop-watch/1.0 (+human-in-the-loop)",
-        },
-        method="POST",
-    )
+    for attempt in range(max_retries + 1):
+        req = Request(
+            webhook_url,
+            data=body,
+            headers={
+                "Content-Type": "application/json",
+                "User-Agent": "reservation-drop-watch/1.1 (+human-in-the-loop)",
+            },
+            method="POST",
+        )
+        try:
+            with urlopen(req, timeout=timeout) as resp:
+                return 200 <= resp.status < 300
+        except HTTPError as exc:
+            if exc.code in (429, 500, 502, 503, 504) and attempt < max_retries:
+                retry_after = exc.headers.get("Retry-After") if exc.headers else None
+                try:
+                    wait_s = min(5.0, max(0.5, float(retry_after))) if retry_after else 1.5 * (attempt + 1)
+                except ValueError:
+                    wait_s = 1.5 * (attempt + 1)
+                time.sleep(wait_s)
+                continue
+            raise RuntimeError(f"Discord webhook delivery failed: {exc}") from exc
+        except URLError as exc:
+            if attempt < max_retries:
+                time.sleep(1.0 * (attempt + 1))
+                continue
+            raise RuntimeError(f"Discord webhook delivery failed: {exc}") from exc
+    return False
+
+
+def _deliver_dual_channel(settings: Settings, discord_payload: dict, subject: str, body_text: str) -> list[str]:
+    """Deliver to Discord and Gmail SMTP independently so one channel error never blocks the other."""
+    channels: list[str] = []
+    if settings.discord_webhook_url:
+        try:
+            if _post_discord_webhook(settings.discord_webhook_url, discord_payload):
+                channels.append("discord")
+        except Exception as exc:
+            print(f"Warning: Discord notification failed: {exc}", file=sys.stderr)
+    if settings.email_address and settings.imap_password:
+        try:
+            if _send_gmail_smtp(settings, subject, body_text):
+                channels.append("gmail_smtp")
+        except Exception as exc:
+            print(f"Warning: Gmail SMTP notification failed: {exc}", file=sys.stderr)
+    return channels
+
+
+def _format_dining_date_badge(dining_date_iso: str) -> str:
+    """Format YYYY-MM-DD with weekday and prime weekend highlight (Fri/Sat)."""
+    if not dining_date_iso:
+        return "Check Email"
     try:
-        with urlopen(req, timeout=timeout) as resp:
-            return 200 <= resp.status < 300
-    except (HTTPError, URLError) as exc:
-        raise RuntimeError(f"Discord webhook delivery failed: {exc}") from exc
+        d = date.fromisoformat(dining_date_iso)
+    except ValueError:
+        return dining_date_iso
+    label = d.strftime("%a, %b %d, %Y")
+    if d.weekday() in (4, 5):  # Friday or Saturday dinner
+        return f"{label} 🔥 PRIME"
+    return label
 
 
 def _send_gmail_smtp(
@@ -70,10 +119,11 @@ def build_drop_reminder_messages(
     links = party_links or {watch.party_size: watch.booking_url}
     party_summary = "/".join(str(s) for s in sorted(links))
     priority_prefix = "🚨 [TOP PRIORITY] " if is_top_priority else ""
+    date_badge = _format_dining_date_badge(watch.dining_date)
 
     subject = (
         f"{priority_prefix}[DROP IN T-{reminder.stage_minutes}m] {watch.venue_name} ({platform_upper}) — "
-        f"Dining {watch.dining_date} (Party {party_summary}, {watch.earliest_time}–{watch.latest_time})"
+        f"Dining {date_badge} (Party {party_summary}, {watch.earliest_time}–{watch.latest_time})"
     )
     link_lines = [f"  Party of {size}: {url}" for size, url in sorted(links.items())]
     body = "\n".join(
@@ -82,7 +132,7 @@ def build_drop_reminder_messages(
             "=" * 64,
             f"Venue:           {watch.venue_name}" + ("  [TOP PRIORITY]" if is_top_priority else ""),
             f"Platform:        {platform_upper}",
-            f"Dining Date:     {watch.dining_date}",
+            f"Dining Date:     {date_badge}",
             f"Target Window:   {watch.earliest_time}–{watch.latest_time} (6:00 PM – 9:00 PM)",
             f"Exact Drop Time: {watch.drop_at_et}",
             f"Countdown:       ~{countdown}",
@@ -107,7 +157,7 @@ def build_drop_reminder_messages(
                     f"**1-Tap Autofill Links:** {discord_links}"
                 ),
                 "fields": [
-                    {"name": "Dining Date", "value": watch.dining_date, "inline": True},
+                    {"name": "Dining Date", "value": date_badge, "inline": True},
                     {"name": "Party Sizes", "value": party_summary, "inline": True},
                     {"name": "Target Window", "value": f"{watch.earliest_time}–{watch.latest_time}", "inline": True},
                 ],
@@ -117,7 +167,7 @@ def build_drop_reminder_messages(
         ],
     }
     if is_top_priority:
-        discord_payload["content"] = f"@here 🚨 **TOP PRIORITY DROP:** {watch.venue_name} in T-{reminder.stage_minutes}m!"
+        discord_payload["content"] = f"@here 🚨 **TOP PRIORITY DROP:** {watch.venue_name} ({date_badge}) in T-{reminder.stage_minutes}m!"
     return subject, body, discord_payload
 
 
@@ -132,12 +182,7 @@ def send_drop_reminder(
         party_links=party_links,
         is_top_priority=is_top_priority,
     )
-    channels: list[str] = []
-    if settings.discord_webhook_url and _post_discord_webhook(settings.discord_webhook_url, discord_payload):
-        channels.append("discord")
-    if settings.email_address and settings.imap_password and _send_gmail_smtp(settings, subject, body):
-        channels.append("gmail_smtp")
-    return channels
+    return _deliver_dual_channel(settings, discord_payload, subject, body)
 
 
 def send_notify_relay_alert(
@@ -153,7 +198,7 @@ def send_notify_relay_alert(
     is_top_priority: bool = False,
 ) -> list[str]:
     platform_upper = platform.upper()
-    date_label = dining_date or "Check Email"
+    date_label = _format_dining_date_badge(dining_date)
     priority_prefix = "🚨 [TOP PRIORITY] " if is_top_priority else ""
     alert_subject = (
         f"{priority_prefix}🔥 [CANCELLATION / TABLE AVAILABLE] {venue_name} ({platform_upper}) — {date_label}"
@@ -206,12 +251,52 @@ def send_notify_relay_alert(
             }
         ],
     }
-    channels: list[str] = []
-    if settings.discord_webhook_url and _post_discord_webhook(settings.discord_webhook_url, discord_payload):
-        channels.append("discord")
-    if settings.email_address and settings.imap_password and _send_gmail_smtp(settings, alert_subject, body):
-        channels.append("gmail_smtp")
-    return channels
+    return _deliver_dual_channel(settings, discord_payload, alert_subject, body)
+
+
+def send_daily_drop_digest(
+    settings: Settings,
+    target_et_date: date,
+    drops: Sequence[WatchRecord],
+    top_priority_venue_ids: set[str],
+    party_links_by_watch: dict[str, dict[int, str]],
+) -> list[str]:
+    """Post a concise morning cheat-sheet of all NYC reservation drops opening today."""
+    if not drops:
+        return []
+
+    ordered = sorted(
+        drops,
+        key=lambda w: (0 if w.venue_id in top_priority_venue_ids else 1, w.drop_at_utc, w.venue_name),
+    )
+    today_label = target_et_date.strftime("%a, %b %d, %Y")
+    subject = f"[TODAY'S NYC DROPS] {len(ordered)} reservation drop(s) on {today_label}"
+
+    text_lines = [f"NYC Reservation Drop Watch — Morning Cheat Sheet ({today_label})", "=" * 64]
+    embed_lines: list[str] = []
+    for w in ordered:
+        is_top = w.venue_id in top_priority_venue_ids
+        time_part = w.drop_at_et.split(" ", 1)[-1] if " " in w.drop_at_et else w.drop_at_et
+        dine_badge = _format_dining_date_badge(w.dining_date)
+        links = party_links_by_watch.get(w.watch_id) or {w.party_size: w.booking_url}
+        link_md = " | ".join(f"[{s}p]({u})" for s, u in sorted(links.items()))
+        prefix = "🚨 **TOP** " if is_top else "• "
+        embed_lines.append(f"{prefix}**{time_part}** — **{w.venue_name}** ({w.platform.upper()}) → Dine *{dine_badge}* · {link_md}")
+        text_lines.append(f"- {time_part} | {w.venue_name} ({w.platform.upper()}) | Dine {dine_badge} | {w.booking_url}")
+
+    discord_payload = {
+        "username": "NYC Reservation Drop Watch",
+        "embeds": [
+            {
+                "title": f"📅 Today's NYC Reservation Drops — {today_label}",
+                "color": 0x5865F2,
+                "description": "\n".join(embed_lines)[:4000],
+                "footer": {"text": "Window: 6:00 PM – 9:00 PM ET • Tap 2p / 4p / 6p link before drop time"},
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            }
+        ],
+    }
+    return _deliver_dual_channel(settings, discord_payload, subject, "\n".join(text_lines))
 
 
 def send_link_audit_alert(
@@ -248,12 +333,7 @@ def send_link_audit_alert(
             }
         ],
     }
-    channels: list[str] = []
-    if settings.discord_webhook_url and _post_discord_webhook(settings.discord_webhook_url, discord_payload):
-        channels.append("discord")
-    if settings.email_address and settings.imap_password and _send_gmail_smtp(settings, subject, body):
-        channels.append("gmail_smtp")
-    return channels
+    return _deliver_dual_channel(settings, discord_payload, subject, body)
 
 
 def send_test_alert(
@@ -299,9 +379,4 @@ def send_test_alert(
         ],
     }
 
-    channels: list[str] = []
-    if settings.discord_webhook_url and _post_discord_webhook(settings.discord_webhook_url, discord_payload):
-        channels.append("discord")
-    if settings.email_address and settings.imap_password and _send_gmail_smtp(settings, subject, body):
-        channels.append("gmail_smtp")
-    return channels
+    return _deliver_dual_channel(settings, discord_payload, subject, body)

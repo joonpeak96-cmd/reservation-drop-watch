@@ -254,6 +254,41 @@ class PriorityAndCancellationImapTests(unittest.TestCase):
         self.assertEqual(replies[1], "__POST_RULES__")  # u2 ignored by allowlist
         json.dumps(build_rules_embed_payload(self.venues))
 
+    def test_efficiency_sync_skip_prime_badge_digest_and_nyc_audit(self) -> None:
+        base_et = datetime(2026, 7, 4, 7, 30, 0, tzinfo=NY_TZ)
+        base_utc = base_et.astimezone(timezone.utc)
+        first = self.store.sync_rolling_watches(self.venues, days=31, party_size=2, now_utc=base_utc)
+        self.assertFalse(first["skipped_unchanged"])
+        second = self.store.sync_rolling_watches(self.venues, days=31, party_size=2, now_utc=base_utc)
+        self.assertTrue(second["skipped_unchanged"])
+        self.assertEqual(second["upserted"], 0)
+
+        # Today's drop list for morning digest is populated
+        drops_today = self.store.list_drops_for_et_date(date(2026, 7, 4))
+        self.assertGreater(len(drops_today), 0)
+
+        # Weekend prime badge appears for Saturday dining date (2026-07-25 is Saturday)
+        sat_4c = [w for w in drops_today if w.venue_id == "4-charles-prime-rib" and w.dining_date == "2026-07-25"]
+        self.assertEqual(len(sat_4c), 1)
+        from reservation_drop_watch.db import DueReminder
+        subj, body, _ = build_drop_reminder_messages(DueReminder(sat_4c[0], 10, 600), is_top_priority=True)
+        self.assertIn("Sat, Jul 25, 2026 🔥 PRIME", subj)
+        self.assertIn("Sat, Jul 25, 2026 🔥 PRIME", body)
+
+        # Ambassadors Clubhouse website points to /nyc/ (not London)
+        amb = next(v for v in self.venues if v.venue_id == "ambassadors-clubhouse")
+        self.assertIn("/nyc/", amb.website_url)
+
+        # DoorDash 200 with "Not Found" title caught by link auditor
+        cc = next(v for v in self.venues if v.venue_id == "cafe-charmant")
+        bad_dd = audit_venue_link(
+            cc,
+            check_live=True,
+            url_checker=lambda _u: (200, "Page Not Found - DoorDash"),
+            html_fetcher=lambda _u: "<a href='https://www.doordash.com/reservations/r/cafecharmant'>Book</a>",
+        )
+        self.assertFalse(bad_dd.ok)
+
 
 if __name__ == "__main__":
     unittest.main()

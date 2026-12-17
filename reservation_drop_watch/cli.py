@@ -5,15 +5,16 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 from datetime import date
 from pathlib import Path
 
-from .config import Settings
+from .config import Settings, now_et
 from .db import ReservationStore
 from .discord_intake import poll_discord_commands, post_rules_to_discord
 from .imap_relay import poll_gmail_imap_readonly
 from .link_audit import run_daily_link_audit
-from .notifier import send_drop_reminder, send_test_alert
+from .notifier import send_daily_drop_digest, send_drop_reminder, send_test_alert
 from .venues import build_party_deep_links, load_venues
 
 
@@ -45,7 +46,14 @@ def build_parser() -> argparse.ArgumentParser:
     tick_p = sub.add_parser("tick", help="Check and fire due staged drop reminders")
     tick_p.add_argument("--dry-run", action="store_true", help="Report due reminders without sending alerts")
 
-    sub.add_parser("poll-imap", help="Poll Gmail IMAP read-only for official cancellation/Notify emails")
+    sub.add_parser("poll-imap", help="Poll Gmail IMAP read-only (UID high-water + header-first) for cancellation/Notify emails")
+    digest_p = sub.add_parser("daily-digest", help="Post today's NYC reservation drops cheat-sheet (deduped once per ET day)")
+    digest_p.add_argument("--force", action="store_true", help="Send even if already posted today")
+    cycle_p = sub.add_parser("run-cycle", help="Run full single-process cycle: sync, tick, morning digest, IMAP & prune")
+    cycle_p.add_argument("--days", type=int, default=31, help="Days ahead to watch (default: 31)")
+    cycle_p.add_argument("--party", type=int, default=2, help="Primary watch party size (default: 2)")
+    cycle_p.add_argument("--earliest", default="18:00", help="Earliest dining time HH:MM (default: 18:00)")
+    cycle_p.add_argument("--latest", default="21:00", help="Latest dining time HH:MM (default: 21:00)")
     audit_p = sub.add_parser("audit-links", help="Audit all venue booking links for dead URLs or platform switches")
     audit_p.add_argument("--offline", action="store_true", help="Only check platform host rules without HTTP calls")
     audit_p.add_argument("--no-notify", action="store_true", help="Do not send Discord/Gmail alerts on failure")
@@ -158,6 +166,141 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "poll-imap":
             summary = poll_gmail_imap_readonly(settings, store, venues)
             print(json.dumps(summary, indent=2))
+            return 0
+
+        if args.command == "daily-digest":
+            today_et = now_et().date()
+            today_iso = today_et.isoformat()
+            if not args.force and store.get_meta("last_digest_date_et") == today_iso:
+                print(json.dumps({"skipped": True, "reason": "already_sent_today", "date_et": today_iso}, indent=2))
+                return 0
+            drops_today = store.list_drops_for_et_date(today_et)
+            venues_by_id = {v.venue_id: v for v in venues}
+            top_ids = {v.venue_id for v in venues if v.is_top_priority}
+            party_links_by_watch = {
+                w.watch_id: build_party_deep_links(
+                    venue=venues_by_id[w.venue_id],
+                    dining_date=date.fromisoformat(w.dining_date),
+                    party_sizes=settings.party_sizes,
+                    earliest_time=w.earliest_time,
+                )
+                for w in drops_today
+                if w.venue_id in venues_by_id
+            }
+            channels = send_daily_drop_digest(
+                settings=settings,
+                target_et_date=today_et,
+                drops=drops_today,
+                top_priority_venue_ids=top_ids,
+                party_links_by_watch=party_links_by_watch,
+            )
+            if channels:
+                store.set_meta("last_digest_date_et", today_iso)
+            print(
+                json.dumps(
+                    {
+                        "skipped": False,
+                        "date_et": today_iso,
+                        "drops_today": len(drops_today),
+                        "channels": channels,
+                    },
+                    indent=2,
+                )
+            )
+            return 0
+
+        if args.command == "run-cycle":
+            t0 = time.monotonic()
+            sync_summary = store.sync_rolling_watches(
+                venues=venues,
+                days=args.days,
+                party_size=args.party,
+                earliest_time=args.earliest,
+                latest_time=args.latest,
+            )
+
+            venues_by_id = {v.venue_id: v for v in venues}
+            top_ids = {v.venue_id for v in venues if v.is_top_priority}
+            due = store.find_due_reminders(
+                reminder_minutes=settings.reminder_minutes,
+                grace_seconds=settings.reminder_grace_seconds,
+                top_priority_venue_ids=top_ids,
+            )
+            sent_count = 0
+            for rem in due:
+                venue_rule = venues_by_id.get(rem.watch.venue_id)
+                is_top = bool(venue_rule and venue_rule.is_top_priority)
+                party_links = (
+                    build_party_deep_links(
+                        venue=venue_rule,
+                        dining_date=date.fromisoformat(rem.watch.dining_date),
+                        party_sizes=settings.party_sizes,
+                        earliest_time=rem.watch.earliest_time,
+                    )
+                    if venue_rule
+                    else {rem.watch.party_size: rem.watch.booking_url}
+                )
+                channels = send_drop_reminder(settings, rem, party_links=party_links, is_top_priority=is_top)
+                if channels:
+                    store.mark_reminder_sent(rem.watch.watch_id, rem.stage_minutes, channels)
+                    sent_count += 1
+
+            # Once-per-day morning cheat sheet between 7:00 AM and 8:55 AM ET
+            current_et = now_et()
+            today_iso = current_et.date().isoformat()
+            digest_summary: dict[str, object] = {"skipped": True}
+            if (7, 0) <= (current_et.hour, current_et.minute) <= (8, 55):
+                if store.get_meta("last_digest_date_et") != today_iso:
+                    drops_today = store.list_drops_for_et_date(current_et.date())
+                    if drops_today:
+                        party_links_by_watch = {
+                            w.watch_id: build_party_deep_links(
+                                venue=venues_by_id[w.venue_id],
+                                dining_date=date.fromisoformat(w.dining_date),
+                                party_sizes=settings.party_sizes,
+                                earliest_time=w.earliest_time,
+                            )
+                            for w in drops_today
+                            if w.venue_id in venues_by_id
+                        }
+                        d_channels = send_daily_drop_digest(
+                            settings=settings,
+                            target_et_date=current_et.date(),
+                            drops=drops_today,
+                            top_priority_venue_ids=top_ids,
+                            party_links_by_watch=party_links_by_watch,
+                        )
+                        if d_channels:
+                            store.set_meta("last_digest_date_et", today_iso)
+                        digest_summary = {
+                            "skipped": False,
+                            "drops_today": len(drops_today),
+                            "channels": d_channels,
+                        }
+
+            t_imap = time.monotonic()
+            try:
+                imap_summary: dict[str, object] = poll_gmail_imap_readonly(settings, store, venues)
+            except Exception as exc:
+                print(f"Warning: IMAP poll failed: {exc}", file=sys.stderr)
+                imap_summary = {"error": str(exc)}
+            imap_sec = round(time.monotonic() - t_imap, 2)
+
+            pruned = store.prune_old_records(retention_days=30)
+            print(
+                json.dumps(
+                    {
+                        "duration_seconds": round(time.monotonic() - t0, 2),
+                        "imap_seconds": imap_sec,
+                        "sync": sync_summary,
+                        "tick": {"due_count": len(due), "sent_count": sent_count},
+                        "daily_digest": digest_summary,
+                        "imap": imap_summary,
+                        "pruned": pruned,
+                    },
+                    indent=2,
+                )
+            )
             return 0
 
         if args.command == "audit-links":

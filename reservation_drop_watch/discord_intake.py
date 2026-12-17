@@ -190,8 +190,9 @@ def build_rules_embed_payload(venues: list[VenueRule]) -> dict:
                         "name": "🔥 Cancellations & Daily Audit",
                         "value": (
                             f"• **Tracked Venues:** `{len(venues)}` NYC restaurants across Resy, DoorDash, OpenTable, SevenRooms & Tock\n"
+                            "• **Morning Cheat Sheet:** Posts today's full drop schedule + 2p/4p/6p links each morning around **7:00 AM ET** (with `🔥 FRI/SAT PRIME` badges)\n"
                             "• **Cancellations Only:** Flags real Notify/waitlist table openings (`🔥 [CANCELLATION / TABLE AVAILABLE]`); ignores your own confirmations & self-sent emails\n"
-                            "• **Daily Link Audit:** Runs every day at **7:00 AM ET** to verify all booking links & detect platform switches"
+                            "• **Daily Link Audit:** Runs every day at **7:00 AM ET** concurrently to verify all booking links & detect platform switches"
                         ),
                         "inline": False,
                     },

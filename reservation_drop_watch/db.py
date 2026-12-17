@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import sqlite3
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -83,6 +85,8 @@ class ReservationStore:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(str(self.db_path))
         self.conn.row_factory = sqlite3.Row
+        self.conn.execute("PRAGMA journal_mode=WAL")
+        self.conn.execute("PRAGMA synchronous=NORMAL")
         self.init_schema()
 
     def close(self) -> None:
@@ -106,11 +110,47 @@ class ReservationStore:
         earliest_time: str = "18:00",
         latest_time: str = "21:00",
         now_utc: datetime | None = None,
-    ) -> dict[str, int]:
-        """Upsert watches for [today_et .. today_et + days] across all venues and prune past dates."""
+        force: bool = False,
+    ) -> dict[str, int | bool]:
+        """Upsert watches for [today_et .. today_et + days] across all venues and prune past dates.
+
+        Skips redundant SQLite writes when today_et, window params, and venue config are unchanged.
+        """
         current_et = now_et(now_utc)
         today_et: date = current_et.date()
         now_iso = (now_utc or datetime.now(timezone.utc)).isoformat()
+
+        venue_sig_payload = [
+            (
+                v.venue_id,
+                v.name,
+                v.platform,
+                v.slug,
+                v.rule_type,
+                v.release_hour,
+                v.release_minute,
+                v.days_in_advance,
+                v.release_day_of_month,
+                v.months_ahead,
+                v.booking_url,
+            )
+            for v in venues
+        ]
+        sync_sig = hashlib.sha256(
+            json.dumps(
+                [today_et.isoformat(), days, party_size, earliest_time, latest_time, venue_sig_payload],
+                sort_keys=True,
+            ).encode("utf-8")
+        ).hexdigest()
+
+        existing_total = int(self.conn.execute("SELECT COUNT(*) FROM watches").fetchone()[0])
+        if not force and existing_total > 0 and self.get_meta("rolling_sync_sig") == sync_sig:
+            return {
+                "upserted": 0,
+                "pruned": 0,
+                "total_active": existing_total,
+                "skipped_unchanged": True,
+            }
 
         upserted = 0
         active_venue_ids = [v.venue_id for v in venues]
@@ -179,8 +219,37 @@ class ReservationStore:
                     )
                     upserted += 1
 
+            self.conn.execute(
+                "INSERT INTO meta (key, value) VALUES ('rolling_sync_sig', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (sync_sig,),
+            )
+
         total_active = int(self.conn.execute("SELECT COUNT(*) FROM watches").fetchone()[0])
-        return {"upserted": upserted, "pruned": pruned, "total_active": total_active}
+        return {
+            "upserted": upserted,
+            "pruned": pruned,
+            "total_active": total_active,
+            "skipped_unchanged": False,
+        }
+
+    def list_drops_for_et_date(self, target_et_date: date) -> list[WatchRecord]:
+        """Return all watched drops scheduled to open on a specific America/New_York calendar date."""
+        prefix = target_et_date.isoformat()
+        rows = self.conn.execute(
+            "SELECT * FROM watches WHERE drop_at_et LIKE ? ORDER BY drop_at_utc ASC, venue_name ASC",
+            (f"{prefix}%",),
+        ).fetchall()
+        return [self._row_to_watch(row) for row in rows]
+
+    def prune_old_records(self, retention_days: int = 30, now_utc: datetime | None = None) -> dict[str, int]:
+        """Keep cached SQLite DB compact by pruning stale processed IMAP rows."""
+        cutoff = ((now_utc or datetime.now(timezone.utc)) - timedelta(days=retention_days)).isoformat()
+        with self.conn:
+            imap_del = self.conn.execute(
+                "DELETE FROM imap_processed WHERE processed_at < ?", (cutoff,)
+            ).rowcount or 0
+        return {"imap_pruned": imap_del}
 
     def list_watches(self, venue_id: str = "") -> list[WatchRecord]:
         if venue_id:
