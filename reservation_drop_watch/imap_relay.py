@@ -308,14 +308,17 @@ def poll_gmail_imap_readonly(
     settings: Settings,
     store: ReservationStore,
     venues: list[VenueRule],
-) -> dict[str, int]:
-    """Read-only Gmail IMAP poller with UID high-water tracking & header-first pre-filtering.
-
-    Downloads lightweight headers in batches and only fetches full message bodies for
-    unseen emails from official reservation platforms (10x-20x faster).
-    """
+) -> dict[str, int | bool]:
+    """Read-only Gmail IMAP poller with UIDNEXT O(1) short-circuit, UID range search & header-first filtering."""
     if not (settings.email_address and settings.imap_password):
-        return {"scanned": 0, "headers_checked": 0, "bodies_fetched": 0, "relayed": 0, "skipped": 0}
+        return {
+            "scanned": 0,
+            "headers_checked": 0,
+            "bodies_fetched": 0,
+            "relayed": 0,
+            "skipped": 0,
+            "short_circuited": False,
+        }
 
     since_date = (datetime.now(timezone.utc) - timedelta(hours=settings.imap_lookback_hours)).strftime("%d-%b-%Y")
     scanned = 0
@@ -337,26 +340,56 @@ def poll_gmail_imap_readonly(
             if uidval_resp and uidval_resp[0]
             else ""
         )
-
-        status, data = imap.uid("search", None, f'(SINCE "{since_date}")')
-        if status != "OK" or not data or not data[0]:
-            return {"scanned": 0, "headers_checked": 0, "bodies_fetched": 0, "relayed": 0, "skipped": 0}
-
-        all_uids = sorted(int(u) for u in data[0].split() if u.isdigit())
-        if not all_uids:
-            return {"scanned": 0, "headers_checked": 0, "bodies_fetched": 0, "relayed": 0, "skipped": 0}
+        _, uidnext_resp = imap.response("UIDNEXT")
+        uidnext_str = (
+            uidnext_resp[0].decode("ascii", errors="ignore").strip()
+            if uidnext_resp and uidnext_resp[0]
+            else ""
+        )
+        uidnext = int(uidnext_str) if uidnext_str.isdigit() else 0
 
         prev_uidvalidity = store.get_meta("imap_uidvalidity")
         prev_last_uid_raw = store.get_meta("imap_last_uid")
         prev_last_uid = int(prev_last_uid_raw) if (prev_uidvalidity == uidvalidity and prev_last_uid_raw.isdigit()) else 0
 
-        if prev_last_uid > 0:
-            target_uids = [u for u in all_uids if u > prev_last_uid][-120:]
-        else:
-            target_uids = all_uids[-120:]
+        # O(1) instant short-circuit: if UIDNEXT <= prev_last_uid + 1, zero new messages arrived!
+        if prev_last_uid > 0 and uidnext > 0 and uidnext <= prev_last_uid + 1:
+            return {
+                "scanned": 0,
+                "headers_checked": 0,
+                "bodies_fetched": 0,
+                "relayed": 0,
+                "skipped": 0,
+                "short_circuited": True,
+            }
 
+        # Native O(1) UID range search when resuming from high-water UID
+        if prev_last_uid > 0:
+            status, data = imap.uid("search", None, f"UID {prev_last_uid + 1}:*")
+        else:
+            status, data = imap.uid("search", None, f'(SINCE "{since_date}")')
+
+        if status != "OK" or not data or not data[0]:
+            return {
+                "scanned": 0,
+                "headers_checked": 0,
+                "bodies_fetched": 0,
+                "relayed": 0,
+                "skipped": 0,
+                "short_circuited": False,
+            }
+
+        all_uids = sorted(int(u) for u in data[0].split() if u.isdigit())
+        target_uids = [u for u in all_uids if u > prev_last_uid][-120:] if prev_last_uid > 0 else all_uids[-120:]
         if not target_uids:
-            return {"scanned": 0, "headers_checked": 0, "bodies_fetched": 0, "relayed": 0, "skipped": 0}
+            return {
+                "scanned": 0,
+                "headers_checked": 0,
+                "bodies_fetched": 0,
+                "relayed": 0,
+                "skipped": 0,
+                "short_circuited": False,
+            }
 
         candidate_uids: list[tuple[int, str, str, str]] = []
         # Phase 1: Batched header-only fetch (tiny payload, skips bodies for unrelated/own mail)
@@ -388,64 +421,68 @@ def poll_gmail_imap_readonly(
                     continue
                 candidate_uids.append((uid, msg_id, sender, subject))
 
-        # Phase 2: Fetch full bodies ONLY for unseen emails from official reservation platforms
-        for uid, msg_id, sender, subject in candidate_uids:
-            fetch_status, fetched = imap.uid("fetch", str(uid), "(BODY.PEEK[])")
+        # Phase 2: Batch-fetch full bodies ONLY for unseen emails from official reservation platforms
+        if candidate_uids:
+            meta_by_uid = {uid: (msg_id, sender, subject) for uid, msg_id, sender, subject in candidate_uids}
+            uid_set = ",".join(str(u) for u in meta_by_uid)
+            fetch_status, fetched = imap.uid("fetch", uid_set, "(BODY.PEEK[])")
             pairs = _parse_uid_fetch_pairs(fetched) if fetch_status == "OK" else []
-            if not pairs:
-                continue
-            bodies_fetched += 1
-            scanned += 1
-            msg = email.message_from_bytes(pairs[0][1])
+            for uid, raw_bytes in pairs:
+                if uid not in meta_by_uid:
+                    continue
+                msg_id, sender, subject = meta_by_uid[uid]
+                bodies_fetched += 1
+                scanned += 1
+                msg = email.message_from_bytes(raw_bytes)
 
-            parsed = parse_notify_email(
-                msg,
-                venues,
-                earliest_time=settings.earliest_time,
-                latest_time=settings.latest_time,
-                own_email_address=settings.email_address,
-            )
-            if parsed is None:
+                parsed = parse_notify_email(
+                    msg,
+                    venues,
+                    earliest_time=settings.earliest_time,
+                    latest_time=settings.latest_time,
+                    own_email_address=settings.email_address,
+                )
+                if parsed is None:
+                    store.mark_imap_processed(
+                        message_id=msg_id,
+                        platform=detect_platform_from_sender(sender) or "unknown",
+                        subject=subject,
+                        sender=sender,
+                        relayed=False,
+                    )
+                    continue
+
+                active_watch = store.has_active_watch(parsed.venue.venue_id, parsed.dining_date)
+                final_link = parsed.deep_link or (active_watch.booking_url if active_watch else "")
+                target_d = date.fromisoformat(parsed.dining_date) if parsed.dining_date else date.today()
+                party_links = build_party_deep_links(
+                    parsed.venue,
+                    target_d,
+                    party_sizes=settings.party_sizes,
+                    earliest_time=settings.earliest_time,
+                )
+
+                send_notify_relay_alert(
+                    settings=settings,
+                    platform=parsed.platform,
+                    venue_name=parsed.venue.name,
+                    dining_date=parsed.dining_date,
+                    subject_line=parsed.subject,
+                    sender=parsed.sender,
+                    deep_link=final_link,
+                    snippet=parsed.snippet,
+                    party_links=party_links,
+                    is_top_priority=parsed.venue.is_top_priority,
+                )
                 store.mark_imap_processed(
                     message_id=msg_id,
-                    platform=detect_platform_from_sender(sender) or "unknown",
-                    subject=subject,
-                    sender=sender,
-                    relayed=False,
+                    platform=parsed.platform,
+                    subject=parsed.subject,
+                    sender=parsed.sender,
+                    venue_id=parsed.venue.venue_id,
+                    relayed=True,
                 )
-                continue
-
-            active_watch = store.has_active_watch(parsed.venue.venue_id, parsed.dining_date)
-            final_link = parsed.deep_link or (active_watch.booking_url if active_watch else "")
-            target_d = date.fromisoformat(parsed.dining_date) if parsed.dining_date else date.today()
-            party_links = build_party_deep_links(
-                parsed.venue,
-                target_d,
-                party_sizes=settings.party_sizes,
-                earliest_time=settings.earliest_time,
-            )
-
-            send_notify_relay_alert(
-                settings=settings,
-                platform=parsed.platform,
-                venue_name=parsed.venue.name,
-                dining_date=parsed.dining_date,
-                subject_line=parsed.subject,
-                sender=parsed.sender,
-                deep_link=final_link,
-                snippet=parsed.snippet,
-                party_links=party_links,
-                is_top_priority=parsed.venue.is_top_priority,
-            )
-            store.mark_imap_processed(
-                message_id=msg_id,
-                platform=parsed.platform,
-                subject=parsed.subject,
-                sender=parsed.sender,
-                venue_id=parsed.venue.venue_id,
-                relayed=True,
-            )
-            relayed += 1
+                relayed += 1
 
         max_seen_uid = max(target_uids)
         if uidvalidity:
@@ -458,4 +495,5 @@ def poll_gmail_imap_readonly(
         "bodies_fetched": bodies_fetched,
         "relayed": relayed,
         "skipped": skipped,
+        "short_circuited": False,
     }

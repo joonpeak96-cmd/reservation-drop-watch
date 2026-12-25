@@ -44,10 +44,10 @@ class VenueAuditResult:
     issues: tuple[str, ...]
 
 
-def _check_url_live(url: str, timeout: int = 8) -> tuple[int | None, str]:
+def _check_url_live(url: str, timeout: int = 6) -> tuple[int | None, str]:
     """Fetch booking URL with 1 retry on transient 5xx and return (status, final_url_or_title)."""
-    # OpenTable often tarpits bare HTTP/1.1 requests; use a shorter timeout so audits stay fast
-    effective_timeout = 5 if "opentable.com/" in url else timeout
+    # OpenTable often tarpits bare HTTP/1.1 requests; use a tight timeout so audits stay fast
+    effective_timeout = 3.5 if "opentable.com/" in url else timeout
     for attempt in range(2):
         req = Request(
             url,
@@ -77,7 +77,7 @@ def _check_url_live(url: str, timeout: int = 8) -> tuple[int | None, str]:
     return None, url
 
 
-def _fetch_website_html(url: str, timeout: int = 8) -> str:
+def _fetch_website_html(url: str, timeout: int = 6) -> str:
     req = Request(
         url,
         headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
@@ -103,7 +103,28 @@ def audit_venue_link(
         issues.append(f"Booking URL does not point to an approved reservation platform: {booking_url}")
 
     if check_live:
-        http_status, meta_info = url_checker(booking_url)
+        site_html: str | None = None
+        if venue.website_url and url_checker is _check_url_live and html_fetcher is _fetch_website_html:
+            # Fetch booking URL and official website concurrently to halve per-venue audit latency
+            def _safe_site_html() -> str | None:
+                try:
+                    return html_fetcher(venue.website_url)
+                except (HTTPError, URLError, OSError):
+                    return None
+
+            with ThreadPoolExecutor(max_workers=2) as pair_pool:
+                f_url = pair_pool.submit(url_checker, booking_url)
+                f_site = pair_pool.submit(_safe_site_html)
+                http_status, meta_info = f_url.result()
+                site_html = f_site.result()
+        else:
+            http_status, meta_info = url_checker(booking_url)
+            if venue.website_url:
+                try:
+                    site_html = html_fetcher(venue.website_url)
+                except (HTTPError, URLError, OSError):
+                    site_html = None
+
         if http_status in (404, 410):
             issues.append(f"Dead reservation link (HTTP {http_status}): {booking_url}")
         elif http_status is not None and http_status >= 500:
@@ -112,22 +133,17 @@ def audit_venue_link(
             issues.append(f"DoorDash venue page title indicates not found ({meta_info}): {booking_url}")
 
         # Optional platform-drift check against official restaurant website
-        if venue.website_url:
-            try:
-                site_html = html_fetcher(venue.website_url)
-                detected_platforms = [
-                    plat for plat, pat in PLATFORM_EMBED_PATTERNS.items() if pat.search(site_html)
-                ]
-                if detected_platforms and venue.platform not in detected_platforms:
-                    # DoorDash Reservations uses SevenRooms backend, so sevenrooms + doordash are compatible
-                    if not (venue.platform == "doordash" and "sevenrooms" in detected_platforms):
-                        issues.append(
-                            f"Possible platform switch on {venue.website_url}: "
-                            f"configured={venue.platform}, detected={detected_platforms}"
-                        )
-            except (HTTPError, URLError, OSError):
-                # Website unreachable/blocked shouldn't fail the booking-link audit by itself
-                pass
+        if site_html:
+            detected_platforms = [
+                plat for plat, pat in PLATFORM_EMBED_PATTERNS.items() if pat.search(site_html)
+            ]
+            if detected_platforms and venue.platform not in detected_platforms:
+                # DoorDash Reservations uses SevenRooms backend, so sevenrooms + doordash are compatible
+                if not (venue.platform == "doordash" and "sevenrooms" in detected_platforms):
+                    issues.append(
+                        f"Possible platform switch on {venue.website_url}: "
+                        f"configured={venue.platform}, detected={detected_platforms}"
+                    )
 
     return VenueAuditResult(
         venue_id=venue.venue_id,
@@ -145,7 +161,7 @@ def run_daily_link_audit(
     venues: list[VenueRule],
     check_live: bool = True,
     notify_on_issues: bool = True,
-    max_workers: int = 8,
+    max_workers: int = 12,
 ) -> dict[str, object]:
     t0 = time.monotonic()
     if check_live and len(venues) > 1:

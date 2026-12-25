@@ -90,6 +90,10 @@ class ReservationStore:
         self.init_schema()
 
     def close(self) -> None:
+        try:
+            self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        except sqlite3.Error:
+            pass
         self.conn.close()
 
     def __enter__(self) -> "ReservationStore":
@@ -315,16 +319,41 @@ class ReservationStore:
         top_priority_venue_ids: set[str] | None = None,
         top_priority_extra_minutes: tuple[int, ...] = (5,),
     ) -> list[DueReminder]:
-        """Find staged reminders whose trigger window [target_time, target_time + grace] contains now."""
+        """Find staged reminders whose trigger window [target_time, target_time + grace] contains now.
+
+        Uses the drop_at_utc SQLite index to scan only upcoming watches within max stage horizon.
+        """
         now = now_utc or datetime.now(timezone.utc)
         if now.tzinfo is None:
             now = now.replace(tzinfo=timezone.utc)
 
+        all_stages = set(reminder_minutes) | set(top_priority_extra_minutes)
+        if not all_stages:
+            return []
+        max_horizon = timedelta(minutes=max(all_stages) + 5)
+        upper_bound_iso = (now + max_horizon).isoformat()
+
+        rows = self.conn.execute(
+            "SELECT * FROM watches WHERE drop_at_utc > ? AND drop_at_utc <= ? ORDER BY drop_at_utc ASC",
+            (now.isoformat(), upper_bound_iso),
+        ).fetchall()
+        if not rows:
+            return []
+
+        watches = [self._row_to_watch(row) for row in rows]
+        watch_ids = [w.watch_id for w in watches]
+        placeholders = ",".join("?" for _ in watch_ids)
+        sent_pairs = {
+            (r["watch_id"], int(r["stage_minutes"]))
+            for r in self.conn.execute(
+                f"SELECT watch_id, stage_minutes FROM reminders_sent WHERE watch_id IN ({placeholders})",
+                watch_ids,
+            ).fetchall()
+        }
+
         top_ids = top_priority_venue_ids or set()
         due: list[DueReminder] = []
-        watches = self.list_watches()
         for watch in watches:
-            # Never fire drop reminders after the drop itself has already passed
             if now >= watch.drop_at_utc:
                 continue
             seconds_until_drop = int((watch.drop_at_utc - now).total_seconds())
@@ -335,12 +364,10 @@ class ReservationStore:
             )
             for stage in stages:
                 trigger_at = watch.drop_at_utc - timedelta(minutes=stage)
-                # Early heads-up stages (>= 60m) use an extended 70m grace window so GitHub Actions
-                # cron throttling (60-90m gaps) can never skip a drop before it opens.
                 effective_grace = max(grace_seconds, 4200) if stage >= 60 else grace_seconds
                 window_end = trigger_at + timedelta(seconds=effective_grace)
                 if trigger_at <= now <= window_end:
-                    if not self._is_reminder_sent(watch.watch_id, stage):
+                    if (watch.watch_id, stage) not in sent_pairs:
                         due.append(
                             DueReminder(
                                 watch=watch,

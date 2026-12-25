@@ -40,28 +40,27 @@ jobs:
       IMAP_PASSWORD: ${{ secrets.IMAP_PASSWORD }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
       - name: Restore SQLite database cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v6
         with:
           path: data/reservations.db
           key: reservations-db-${{ github.run_id }}
           restore-keys: |
             reservations-db-
 
-      - name: Poll Discord channel for !add / !remove commands (skips cleanly if bot token unset)
-        run: python -m reservation_drop_watch poll-discord
-
-      - name: Commit & push venue updates added via Discord
+      - name: Poll Discord channel & commit venue updates (when bot token configured)
+        if: ${{ env.DISCORD_BOT_TOKEN != '' && env.RES_DISCORD_CHANNEL_ID != '' }}
         run: |
+          python -m reservation_drop_watch poll-discord
           if ! git diff --quiet config/nyc_top_venues.json; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -71,7 +70,23 @@ jobs:
           fi
 
       - name: Run full single-process watch cycle (sync, staged reminders, morning digest & fast IMAP)
-        run: python -m reservation_drop_watch run-cycle --days 31 --party 2 --earliest 18:00 --latest 21:00
+        id: cycle
+        run: |
+          BEFORE=$(sha256sum data/reservations.db 2>/dev/null | awk '{print $1}' || true)
+          python -m reservation_drop_watch run-cycle --days 31 --party 2 --earliest 18:00 --latest 21:00
+          AFTER=$(sha256sum data/reservations.db 2>/dev/null | awk '{print $1}' || true)
+          if [ "$BEFORE" != "$AFTER" ]; then
+            echo "db_changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "db_changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save SQLite database cache (only when DB changed)
+        if: ${{ steps.cycle.outputs.db_changed == 'true' || (env.DISCORD_BOT_TOKEN != '' && env.RES_DISCORD_CHANNEL_ID != '') }}
+        uses: actions/cache/save@v6
+        with:
+          path: data/reservations.db
+          key: reservations-db-${{ github.run_id }}
 
       - name: Post rules & commands card to Discord (manual dispatch)
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.post_rules == true }}

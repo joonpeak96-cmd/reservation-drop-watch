@@ -6,6 +6,7 @@ import json
 import smtplib
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timezone
 from email.message import EmailMessage
 from typing import Sequence
@@ -52,20 +53,41 @@ def _post_discord_webhook(webhook_url: str, payload: dict, timeout: int = 15, ma
 
 
 def _deliver_dual_channel(settings: Settings, discord_payload: dict, subject: str, body_text: str) -> list[str]:
-    """Deliver to Discord and Gmail SMTP independently so one channel error never blocks the other."""
-    channels: list[str] = []
-    if settings.discord_webhook_url:
+    """Deliver to Discord and Gmail SMTP concurrently so alerts arrive faster and never block each other."""
+    want_discord = bool(settings.discord_webhook_url)
+    want_email = bool(settings.email_address and settings.imap_password)
+    if not (want_discord or want_email):
+        return []
+
+    def _send_discord() -> bool:
         try:
-            if _post_discord_webhook(settings.discord_webhook_url, discord_payload):
-                channels.append("discord")
+            return _post_discord_webhook(settings.discord_webhook_url, discord_payload)
         except Exception as exc:
             print(f"Warning: Discord notification failed: {exc}", file=sys.stderr)
-    if settings.email_address and settings.imap_password:
+            return False
+
+    def _send_email() -> bool:
         try:
-            if _send_gmail_smtp(settings, subject, body_text):
-                channels.append("gmail_smtp")
+            return _send_gmail_smtp(settings, subject, body_text)
         except Exception as exc:
             print(f"Warning: Gmail SMTP notification failed: {exc}", file=sys.stderr)
+            return False
+
+    channels: list[str] = []
+    if want_discord and want_email:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f_disc = pool.submit(_send_discord)
+            f_mail = pool.submit(_send_email)
+            if f_disc.result():
+                channels.append("discord")
+            if f_mail.result():
+                channels.append("gmail_smtp")
+    elif want_discord:
+        if _send_discord():
+            channels.append("discord")
+    elif want_email:
+        if _send_email():
+            channels.append("gmail_smtp")
     return channels
 
 
